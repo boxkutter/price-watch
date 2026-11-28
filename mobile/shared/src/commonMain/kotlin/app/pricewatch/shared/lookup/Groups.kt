@@ -47,3 +47,18 @@ fun groupResults(items: List<SearchItem>): List<ProductGroup> {
         )
     }
 }
+
+/**
+ * What to keep when a person picks one result and wants only that product: the product itself (every store that sells it
+ * shares its card) and the cards the service says are probably the same item, which a store words differently. Nothing
+ * else: the same name in another size is a different product and is hidden. The order of [groups] is kept.
+ */
+fun keepLike(chosenKey: String, groups: List<ProductGroup>): List<ProductGroup> {
+    val chosen = groups.firstOrNull { it.key == chosenKey } ?: return groups
+    val mine = chosen.offers.map { it.listingId }.toSet()
+    return groups.filter { group ->
+        group === chosen ||
+            group.offers.any { item -> item.likelySame.any { it.listingId in mine } } ||
+            chosen.offers.any { item -> item.likelySame.any { s -> group.offers.any { it.listingId == s.listingId } } }
+    }
+}

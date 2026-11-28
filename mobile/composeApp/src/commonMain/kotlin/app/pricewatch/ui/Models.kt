@@ -253,6 +253,11 @@ class LookupModel(private val graph: AppGraph, private val scope: CoroutineScope
     val results: StateFlow<List<ProductGroup>?> = _results.asStateFlow()
     private val _problems = MutableStateFlow<List<String>>(emptyList())
     val problems: StateFlow<List<String>> = _problems.asStateFlow()
+    private val _keep = MutableStateFlow<String?>(null)
+
+    /** The card the person chose to keep: only it and its likely twins are shown. Null: everything found is shown. */
+    val keep: StateFlow<String?> = _keep.asStateFlow()
+    fun keepOnly(key: String?) { _keep.value = key }
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
     private val _linkUrl = MutableStateFlow<String?>(null)
@@ -265,7 +270,7 @@ class LookupModel(private val graph: AppGraph, private val scope: CoroutineScope
 
     fun clearQuery() {
         job?.cancel()
-        _query.value = ""; _results.value = null; _problems.value = emptyList(); _error.value = null
+        _query.value = ""; _results.value = null; _problems.value = emptyList(); _error.value = null; _keep.value = null
         _linkUrl.value = null; _busy.value = false; _progress.value = null
     }
 
@@ -278,6 +283,7 @@ class LookupModel(private val graph: AppGraph, private val scope: CoroutineScope
             return
         }
         _linkUrl.value = null
+        _keep.value = null
         val gtin = asBarcode(text)
         if (gtin == null && text.length < 2) { _error.value = "Type at least two letters."; return }
         val mine = directory.mine.value

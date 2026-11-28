@@ -110,6 +110,13 @@ data class Offer(
     @SerialName("unit_price") val unitPrice: String? = null,
 )
 
+/** Another result the service judges to be probably the same item (same brand, size and pack, names that mostly agree). */
+@Serializable
+data class LikelySame(
+    @SerialName("listing_id") val listingId: String,
+    val name: String? = null,
+)
+
 @Serializable
 data class SearchItem(
     @SerialName("product_id") val productId: String,
@@ -132,6 +139,7 @@ data class SearchItem(
     val best: BestOffer? = null,
     /** "barcode name": a store that cannot look up barcodes, asked for the item by its name (brand and size agree). */
     val via: String? = null,
+    @SerialName("likely_same") val likelySame: List<LikelySame> = emptyList(),
 ) {
     val foundByName: Boolean get() = via == "barcode name"
     /** What one item costs this person: the best deal, or the shelf price. */

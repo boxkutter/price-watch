@@ -20,7 +20,15 @@ from app.glossary import fold
 from app.gtin import normalize_gtin
 from app.ingest import add_price, ensure_listing
 from app.models import Job, Listing, Product, Store, new_id, utcnow
-from app.namematch import can_search_by_name, search_by_name, wanted_or_identify, why_not_by_name
+from app.namematch import (
+    can_search_by_name,
+    has_spare,
+    judge,
+    search_by_name,
+    wanted_for,
+    wanted_or_identify,
+    why_not_by_name,
+)
 from app.naming import (
     Described,
     describe,
@@ -36,6 +44,10 @@ from app.retrieval import fetch
 
 # `via` of a result that a store without barcode search returned for a barcode, matched by name
 NAME_VIA = "barcode name"
+# `via` of a result a store gave when asked for the barcode of an item that a typed search found elsewhere
+BARCODE_VIA = "barcode"
+# A typed search is repeated for at most this many of the items it found, in the stores that missed them
+MAX_FILLED_ITEMS = 3
 
 
 def money(value: Decimal) -> str:
@@ -76,6 +88,7 @@ class SearchRun:
         self.fresh = fresh
         self.pages = pages or {}     # pages a person fetched in their own browser, after a browser check
         self.wanted = None      # what the barcode is, once known: stores that cannot look it up are asked by name
+        self.product_of: dict[tuple[str, str], str] = {}     # (store, sku) -> barcode, for what a second look found
         self.deadline = time.monotonic() + settings.search_time_budget_seconds
         self.lock, self.active, self.finished, self.total = threading.Lock(), [], 0, total
 
@@ -141,6 +154,77 @@ class SearchRun:
                        offers=[o for o in snapshot.offers if item and item.sku in o.skus],
                        requests=looked.requests)
         return Retrieved(store.id, snapshot=kept, batches=[(kept, NAME_VIA)])
+
+    # ---- a typed search, repeated for the items it found with a barcode, in the stores that missed them
+
+    def gaps(self, db: Session, retrieved: dict[str, "Retrieved"]) -> list[tuple[str, object, list[str]]]:
+        """The items (up to MAX_FILLED_ITEMS) that the typed words found with a barcode in one store and that another
+        store, which answered, did not return: (barcode, what it is, stores to ask). The stores that publish barcodes
+        say what the item is; no other store is guessed at."""
+        seen: dict[str, dict[str, list]] = {}
+        for store_id, got in retrieved.items():
+            if got.snapshot is None:
+                continue
+            for item in got.snapshot.prices:
+                if item.channel != self.channel or not item.gtin or not self.typed.accepts(item.name, item.brand, None):
+                    continue
+                try:
+                    seen.setdefault(normalize_gtin(item.gtin), {}).setdefault(store_id, []).append(item)
+                except ValueError:
+                    continue
+        asks = []
+        for gtin14, by_store in sorted(seen.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            wanted = wanted_for(db, gtin14, [i for items in by_store.values() for i in items][:3])
+            if wanted is None:
+                continue
+            missing = [store_id for store_id, got in retrieved.items()
+                       if got.outcome is None and got.snapshot is not None and store_id not in by_store
+                       and not any(judge(wanted, p) is not None for p in got.snapshot.prices
+                                   if p.channel == self.channel)]
+            if missing:
+                asks.append((gtin14, wanted, missing))
+            if len(asks) >= MAX_FILLED_ITEMS:
+                break
+        return asks
+
+    def fill_group(self, store_ids: list[str], asks: list) -> dict[str, list]:
+        """One retailer's stores, asked for the items they missed: by barcode where the store can look it up,
+        else by name (only a result shown to be the same item is kept). A store that does not answer, or whose
+        chain has used much of its name searches, is simply left as it was."""
+        found: dict[str, list] = {}
+        with SessionLocal.begin() as db:
+            for store_id in store_ids:
+                store = db.get(Store, store_id)
+                connector = connector_for(store.retailer_id) if store else None
+                if connector is None:
+                    continue
+                for gtin14, wanted, missing in asks:
+                    if store_id not in missing:
+                        continue
+                    if self.late():
+                        return found
+                    got = self._ask_again(db, store, connector, gtin14, wanted)
+                    if got is not None:
+                        found.setdefault(store_id, []).append(got)
+        return found
+
+    def _ask_again(self, db: Session, store: Store, connector, gtin14: str, wanted):
+        by_barcode = request_for_barcode(db, store.retailer_id, gtin14)
+        if by_barcode is not None:
+            snapshot, skipped = fetch(db, store, connector, self.channel, by_barcode, fresh=self.fresh, pages=self.pages)
+            if skipped or snapshot.effective_status != "success" or not snapshot.prices:
+                return None
+            self.product_of.update({(store.id, p.sku): gtin14 for p in snapshot.prices})
+            return replace(snapshot, targeted=True), BARCODE_VIA
+        if not can_search_by_name(store.retailer_id) or not has_spare(store.retailer_id):
+            return None
+        looked = search_by_name(db, store, connector, wanted, self.channel, fresh=self.fresh, pages=self.pages)
+        if looked.skipped or looked.item is None:
+            return None
+        self.product_of[(store.id, looked.item.sku)] = gtin14
+        return replace(looked.snapshot, status="success", targeted=True, prices=[looked.item],
+                       offers=[o for o in looked.snapshot.offers if looked.item.sku in o.skus],
+                       requests=looked.requests), NAME_VIA
 
     def retrieve_store(self, db: Session, store: Store | None) -> Retrieved:
         store_id = store.id if store else ""
@@ -243,14 +327,14 @@ def process_search(db: Session, job: Job) -> dict:
     progress.report(job.id, "Asking the stores...", 0, len(store_ids))
     retrieved: dict[str, Retrieved] = {}
 
-    def run_groups(wanted_groups: list[list[str]]) -> None:
+    def run_groups(wanted_groups: list[list[str]], work=run.retrieve_group, into=retrieved) -> None:
         if len(wanted_groups) <= 1:
             for group in wanted_groups:
-                retrieved.update(run.retrieve_group(group))
+                into.update(work(group))
             return
         with ThreadPoolExecutor(max_workers=min(len(wanted_groups), settings.search_max_parallel)) as pool:
-            for result in [f.result() for f in [pool.submit(run.retrieve_group, g) for g in wanted_groups]]:
-                retrieved.update(result)
+            for result in [f.result() for f in [pool.submit(work, g) for g in wanted_groups]]:
+                into.update(result)
 
     if gtin14:
         # Retailers that can be asked about the barcode go first: what they return says what the
@@ -264,6 +348,17 @@ def process_search(db: Session, job: Job) -> dict:
         run_groups(by_name)
     else:
         run_groups(list(groups.values()))
+        if typed is not None and not run.late():
+            # What the typed words found with a barcode is asked for in the stores that did not return it
+            # (they may word it differently): by barcode where that works, else by name.
+            asks = run.gaps(db, retrieved)
+            if asks:
+                progress.report(job.id, "Looking for the same items in the other stores", len(store_ids), len(store_ids))
+                again: dict[str, list] = {}
+                run_groups([[sid for sid in g if any(sid in a[2] for a in asks)] for g in groups.values()],
+                           work=lambda ids: run.fill_group(ids, asks), into=again)
+                for store_id, more in again.items():
+                    retrieved[store_id].batches.extend(more)
 
     # ---- 2. store and describe what came back, store by store in the order asked
     progress.report(job.id, "Putting the results together", len(store_ids), len(store_ids))
@@ -331,6 +426,8 @@ def process_search(db: Session, job: Job) -> dict:
                           "pack": parts.pack,
                           # an item found by name is shown with the barcode's other results
                           "like_key": (f"barcode:{gtin14}" if via == NAME_VIA and gtin14 else
+                                       f"barcode:{run.product_of[(store_id, item.sku)]}"
+                                       if (store_id, item.sku) in run.product_of else
                                        f"{like[0]}:{like[1]}" if like else None),
                           "via": via,
                           "availability": item.availability, "stock_quantity": item.stock_quantity,

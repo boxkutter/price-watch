@@ -834,7 +834,7 @@ async function runSearch(text,ids,narrow={},skips=null,fresh=false){
  const digits=text.replace(/[\s-]/g,'');const isCode=/^\d{8,14}$/.test(digits);
  if(isCode){const bad=barcodeProblem(digits);if(bad){out.textContent=bad;return}}
  const prior=skips&&lastSearch?lastSearch:null;
- const items=prior?[...prior.items]:[],coverage=prior?prior.coverage.filter(c=>!(c.store_id in skips)):[],problems=[];let done=0,alsoAs=prior?prior.alsoAs:null;if(!prior){resultBrand='';resultSize='';lastSearch=null}
+ const items=prior?[...prior.items]:[],coverage=prior?prior.coverage.filter(c=>!(c.store_id in skips)):[],problems=[];let done=0,alsoAs=prior?prior.alsoAs:null;if(!prior){resultBrand='';resultSize='';keepId='';lastSearch=null}
  const go=$('search-form').querySelector('button.primary');if(go)go.disabled=true;
  showBusy(`Searching ${isCode?'barcode '+digits:'"'+text+'"'}...`,ids.length);
  try{
@@ -882,9 +882,18 @@ function editBox(i){
   ${i.barcode?'':`<div class="editrow"><input data-newcode="${esc(i.listing_id)}" placeholder="Barcode" inputmode="numeric"> <button type="button" class="btn-sm" data-add-code="${esc(i.listing_id)}">Save barcode</button></div>`}</details>`;
 }
 const openRows=new Set();   // results whose details are unfolded (a phone folds them away)
-const lastResults={},lastNotes={},lastProblems={};let resultSort='match',resultBrand='',resultSize='';
+const lastResults={},lastNotes={},lastProblems={};let resultSort='match',resultBrand='',resultSize='',keepId='';   // keepId: the one result the person kept (only it and its twins are shown)
 const priceOf=i=>i.best?Number(i.best.unit_price):Number(i.current_price);   // what one costs this person
 const sname=id=>(stores.find(s=>s.id===id)||{}).name||'';
+// What to keep when a result is picked: its own card (the same item in other stores) and the ones the service says are probably the same item
+function keepSet(all,chosen){
+ const key=i=>i.like_key||'listing:'+i.listing_id;
+ const same=k=>all.filter(i=>key(i)===k);
+ const mine=new Set(same(key(chosen)).map(i=>i.listing_id)),keys=new Set([key(chosen)]);
+ all.forEach(i=>{if((i.likely_same||[]).some(s=>mine.has(s.listing_id)))keys.add(key(i))});
+ same(key(chosen)).forEach(c=>(c.likely_same||[]).forEach(s=>{const o=all.find(x=>x.listing_id===s.listing_id);if(o)keys.add(key(o))}));
+ return new Set(all.filter(i=>keys.has(key(i))).map(i=>i.listing_id));
+}
 function groupsOf(items){const g={};items.forEach(i=>{if(i.like_key)(g[i.like_key]=g[i.like_key]||[]).push(i)});return g}
 const spreadOf=(groups,i)=>i.like_key?new Set(groups[i.like_key].map(x=>x.store_id)).size:1;
 // the offer a result is filed under: a public one first, else a members-only one, else none
@@ -937,7 +946,8 @@ function showResults(job,target,note,problems){
   const head=(lastProblems[id]||[]).length?(answered?`No match in the ${answered} store(s) that answered.`:'No store could be searched.'):`No products found in ${answered||'the'} store(s) searched.`;
   out.innerHTML=(lastNotes[id]?`<p class="muted small">${esc(lastNotes[id])}</p>`:'')+`<p class="muted">${esc(head)}</p>`+trouble+moreBar(id);return}
  const brands=facet(all,i=>i.brand,i=>i.brand_key||i.brand),sizes=facet(all,i=>i.size);
- const items=all.filter(i=>(!resultBrand||(i.brand_key||i.brand||'').toLowerCase()===resultBrand)&&(!resultSize||(i.size||'').toLowerCase()===resultSize));
+ const kept=keepId&&all.find(i=>i.listing_id===keepId),keepIds=kept?keepSet(all,kept):null;
+ const items=all.filter(i=>(!resultBrand||(i.brand_key||i.brand||'').toLowerCase()===resultBrand)&&(!resultSize||(i.size||'').toLowerCase()===resultSize)&&(!keepIds||keepIds.has(i.listing_id)));
  const groups=groupsOf(items);
  const watched=new Set(monitors.filter(m=>m.type==='exact_product'&&m.conditions).map(m=>m.conditions.listing_id));
  const select=(name,label,opts,cur)=>`<label class="small">${label} <select data-${name}><option value="">All</option>${opts.map(([k,l])=>`<option value="${esc(k)}"${k===cur?' selected':''}>${esc(l)}</option>`).join('')}</select></label>`;
@@ -945,6 +955,7 @@ function showResults(job,target,note,problems){
   `<label class="small">Sort by <select data-sort>${[['match','Same item'],['offers','Offers'],['name','Name'],['store','Store']].map(([k,l])=>`<option value="${k}"${k===resultSort?' selected':''}>${l}</option>`).join('')}</select></label>`+
   (brands.length>1?select('brand','Brand',brands,resultBrand):'')+(sizes.length>1?select('size','Size',sizes,resultSize):'')+
   `<span class="muted small">${items.length===all.length?all.length+' result(s)':items.length+' of '+all.length+' shown'}</span>`+
+  (kept?`<button type="button" class="btn-sm" data-keep-clear title="Show every result again">Only ${esc(kept.display_name||kept.name)} · show all</button>`:'')+
   (id==='search-result'&&lastSearch?`<button type="button" class="btn-sm" data-refresh-results title="Ask the stores again now. Without this, an answer a store gave in the last hour is reused.">Refresh prices</button>`:'')+`</div>`;
  const seen=new Set();
  const sorted=sortedItems(items,groups);
@@ -975,7 +986,7 @@ function showResults(job,target,note,problems){
   const isOpen=openRows.has(i.listing_id);
   const detail=[i.brand,i.size,i.pack].filter(Boolean).join(' · ');
   return head+`<tr${isOpen?' class="open"':''}><td class="c-pic">${pictureCell(i.image,i.product_id,64)}</td>
-   <td class="c-prod" title="${esc(i.name)}"><div class="ptitle">${productTitle(i)}${i.via==='barcode name'?' <span class="badge" title="This store cannot look up barcodes, so the item was searched for by name. Its brand and size match.">matched by name</span>':i.via?' <span class="badge" title="The store words it differently; found through another of its names.">found via another name</span>':''}</div>
+   <td class="c-prod" title="${esc(i.name)}"><div class="ptitle">${productTitle(i)}${i.via==='barcode name'?' <span class="badge" title="This store cannot look up barcodes, so the item was searched for by name. Its brand and size match.">matched by name</span>':i.via==='barcode'?' <span class="badge" title="Another store found this item by its barcode; this store was asked for that barcode.">found by barcode</span>':i.via?' <span class="badge" title="The store words it differently; found through another of its names.">found via another name</span>':''}</div>
     <div class="meta storeline">${storeLogo(i.store_id,16)} <span>${esc(sname(i.store_id))}</span></div>
     <div class="mobmeta">${esc(detail)}</div>
     <div class="moreinfo">${refLine(i)}${alsoLine(i)}${barcodeLine(i)}${suggestBlock(i)}${offersDetail(i)}<div class="mobonly mobstock">${stockCell(i)}</div>${editBox(i)}
@@ -983,11 +994,13 @@ function showResults(job,target,note,problems){
     <div class="moreline"><span class="mobstoreline">${storeLogo(i.store_id,16)} <span>${esc(sname(i.store_id))}</span></span><button type="button" class="more-toggle" data-more="${esc(i.listing_id)}" aria-expanded="${isOpen}"><span class="chev">${isOpen?'▴':'▾'}</span> ${isOpen?'Less':'Details'}</button></div></td>
    <td class="c-brandcell">${esc(i.brand||'')}</td><td class="c-sizecell">${esc([i.size,i.pack].filter(Boolean).join(' · '))}</td>
    <td class="num c-pricecell"><div class="pr">${priceText(i)}</div>${i.best?`<div class="muted small">shelf ${esc(money(i.current_price))}</div>`:''}<div class="pills">${offersCell(i)}<span class="stockwrap">${stockCell(i)}</span></div></td>
-   <td class="act"><button class="watch" data-watch="${esc(i.listing_id)}" data-store-id="${esc(i.store_id)}" data-name="${esc(i.name)}"${watched.has(i.listing_id)?' disabled':''}>${watched.has(i.listing_id)?'Watching':'Watch'}</button><button type="button" class="linkbtn" data-open-history="${esc(i.product_id)}">Price history</button></td></tr>`}).join('');
+   <td class="act"><button class="watch" data-watch="${esc(i.listing_id)}" data-store-id="${esc(i.store_id)}" data-name="${esc(i.name)}"${watched.has(i.listing_id)?' disabled':''}>${watched.has(i.listing_id)?'Watching':'Watch'}</button><button type="button" class="linkbtn" data-open-history="${esc(i.product_id)}">Price history</button>${id==='search-result'&&!kept&&all.length>1?`<button type="button" class="linkbtn" data-keep="${esc(i.listing_id)}" title="Hide everything except this product and the same product in other stores">Only this</button>`:''}</td></tr>`}).join('');
  out.innerHTML=(lastNotes[id]?`<p class="muted small">${esc(lastNotes[id])}</p>`:'')+trouble+bar+`<table><colgroup><col class="c-pic"><col><col class="c-brand"><col class="c-size"><col class="c-price"><col class="c-act"></colgroup><tr><th></th><th>Product</th><th>Brand</th><th>Size</th><th class="num">Price</th><th></th></tr>`+rows+'</table>'+moreBar(id);
 }
 const reshow=()=>{if(lastResults['search-result']&&lastResults['search-result'].length)showResults({result:{items:lastResults['search-result']}},'search-result')};
 document.addEventListener('click',e=>{
+ const keep=e.target.closest('[data-keep]');if(keep){keepId=keep.dataset.keep;reshow();return}
+ if(e.target.closest('[data-keep-clear]')){keepId='';reshow();return}
  if(e.target.closest('[data-more-results]')&&lastSearch){
   const ls=lastSearch,skips=Object.fromEntries(ls.coverage.filter(c=>c.next_skip).map(c=>[c.store_id,c.next_skip]));
   runSearch(ls.text,Object.keys(skips),ls.narrow,skips).catch(err=>{$('search-result').textContent=err.message});return}

@@ -76,6 +76,13 @@ def allowance(retailer_id: str, now: float | None = None) -> int:
     return max(0, cap - len(recent))
 
 
+def has_spare(retailer_id: str) -> bool:
+    """Whether this retailer still has over half its hourly name searches: a second look for what a
+    typed search missed only takes from a share that scans of a barcode have first call on."""
+    cap = (registry.retailer(retailer_id) or {}).get("max_name_searches_per_hour", 12)
+    return allowance(retailer_id) * 2 > cap
+
+
 def wanted_for(db: Session, gtin14: str, learned: list[PriceData] | None = None) -> Wanted | None:
     """What the barcode is, from what is already known: items a store just returned for it
     (`learned`), the catalogue's names for it, and the reference database's cached answer. None when

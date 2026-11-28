@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -59,6 +60,7 @@ import app.pricewatch.shared.format.formatMoney
 import app.pricewatch.shared.format.shortDate
 import app.pricewatch.shared.format.toAmount
 import app.pricewatch.shared.lookup.ProductGroup
+import app.pricewatch.shared.lookup.keepLike
 import app.pricewatch.ui.AppModel
 import app.pricewatch.ui.ScanPurpose
 import app.pricewatch.ui.Tab
@@ -83,6 +85,7 @@ fun LookupScreen(model: AppModel) {
     val busy by lookup.busy.collectAsState()
     val progress by lookup.progress.collectAsState()
     val results by lookup.results.collectAsState()
+    val keep by lookup.keep.collectAsState()
     val problems by lookup.problems.collectAsState()
     val error by lookup.error.collectAsState()
     val linkUrl by lookup.linkUrl.collectAsState()
@@ -136,7 +139,8 @@ fun LookupScreen(model: AppModel) {
             item { LinkCard(url, model, Modifier.padding(horizontal = 16.dp)) }
         }
 
-        val groups = results
+        val all = results
+        val groups = if (all != null && keep != null) keepLike(keep!!, all) else all
         if (groups == null && linkUrl == null) item {
             EmptyState(
                 icon = Icons.Default.Search,
@@ -151,6 +155,14 @@ fun LookupScreen(model: AppModel) {
             if (groups.isEmpty() && !busy && error == null) item {
                 EmptyState(Icons.Default.Search, "Nothing found", "No store listed \"${query.trim()}\". Try fewer or different words, or a barcode.")
             }
+            if (all != null && groups.size < all.size) item {
+                FilterChip(
+                    selected = true, onClick = { lookup.keepOnly(null) },
+                    label = { Text("Only this product · show ${all.size - groups.size} hidden") },
+                    trailingIcon = { Icon(Icons.Default.Clear, "Show everything", Modifier.size(18.dp)) },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
             items(groups, key = { it.key }) { group ->
                 ProductCard(group, model, group.offers.any { it.listingId in watched }, Modifier.padding(horizontal = 16.dp)) { openKey = group.key }
             }
@@ -164,7 +176,8 @@ fun LookupScreen(model: AppModel) {
 
     val open = results?.firstOrNull { it.key == openKey }
     if (open != null) {
-        GroupSheet(open, model, watched, onWatch = { toWatch = it }, onDismiss = { openKey = null })
+        GroupSheet(open, model, watched, onWatch = { toWatch = it }, onDismiss = { openKey = null },
+            onKeep = if ((results?.size ?: 0) > 1 && keep == null) ({ lookup.keepOnly(open.key); openKey = null }) else null)
     }
     toWatch?.let { item ->
         WatchDialog(
@@ -238,7 +251,7 @@ private fun ProductCard(group: ProductGroup, model: AppModel, watching: Boolean,
 }
 
 @Composable
-private fun GroupSheet(group: ProductGroup, model: AppModel, watched: Set<String>, onWatch: (SearchItem) -> Unit, onDismiss: () -> Unit) {
+private fun GroupSheet(group: ProductGroup, model: AppModel, watched: Set<String>, onWatch: (SearchItem) -> Unit, onDismiss: () -> Unit, onKeep: (() -> Unit)? = null) {
     val mine by model.directory.mine.collectAsState()
     val linked by model.barcodes.linked.collectAsState()
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
@@ -253,6 +266,9 @@ private fun GroupSheet(group: ProductGroup, model: AppModel, watched: Set<String
                         group.cheapest.barcode?.let { Text(it.gtin14.trimStart('0'), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline) }
                     }
                 }
+            }
+            if (onKeep != null) item {
+                OutlinedButton(onClick = onKeep, Modifier.fillMaxWidth()) { Text("Show only this product (hide the others)") }
             }
             item { Spacer(Modifier.size(4.dp)) }
             items(group.offers, key = { it.listingId + it.storeId }) { item ->

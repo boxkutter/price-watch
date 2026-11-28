@@ -1,9 +1,11 @@
 """Standing in a store with a barcode: compare the same item across your other stores."""
+import time
 from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
 
+from app import namematch
 from app.config import settings
 from app.connectors import registry
 from app.db import SessionLocal
@@ -378,3 +380,51 @@ def test_only_requests_actually_sent_use_up_the_share(by_name):
     assert len(namematch._asked["se.coop"]) == 2 == len(by_name.coop.calls)
     job_of(by_name, compare(by_name))             # now linked to the barcode: asked by product id, not by name
     assert len(namematch._asked["se.coop"]) == 2 and "entities/by-id" in str(by_name.coop.calls[-1].url)
+
+
+# ---- a typed search is repeated for what it found with a barcode, in the stores that missed it ----
+
+def typed(sh, text, *stores):
+    return job_of(sh, sh.client.post("/v1/search/jobs", json={"query": text, "store_ids": list(stores)}))["result"]
+
+
+def only(result, store_id):
+    return [i for i in result["items"] if i["store_id"] == store_id]
+
+
+def test_what_the_typed_words_found_with_a_barcode_is_asked_for_in_the_store_that_missed_it(by_name):
+    # "axa" is in City Gross's name for it, but Coop's search (by name) does not return it for those words
+    result = typed(by_name, "axa", by_name.cg_store, by_name.coop_store)
+    (coop,) = only(result, by_name.coop_store)
+    (citygross,) = only(result, by_name.cg_store)
+    assert coop["current_price"] == "17.50" and coop["via"] == "barcode name"
+    assert coop["like_key"] == citygross["like_key"] == "barcode:07310130321085"   # grouped as one item
+    assert all(c["status"] == "complete" for c in result["coverage"])
+
+
+def test_nothing_more_is_asked_for_an_item_the_store_already_returned(by_name):
+    result = typed(by_name, "havregryn", by_name.cg_store, by_name.coop_store)
+    axa = [i for i in only(result, by_name.coop_store) if "AXA" in i["name"]]
+    assert len(axa) == 1 and axa[0]["via"] is None
+    # one search for the typed words, then two name searches for City Gross's other item (Gyllenhamars), not for AXA
+    bodies = [c.content.decode().casefold() for c in by_name.coop.calls]
+    assert len(bodies) == 3 and not any("havregryn axa" in b for b in bodies[1:])
+
+
+def test_another_item_with_the_same_name_is_not_taken_for_it(by_name):
+    other = ean13("400638133393")
+    by_name.coop.items[-1] = {**AXA_AT_COOP, "id": other, "ean": other}
+    assert only(typed(by_name, "axa", by_name.cg_store, by_name.coop_store), by_name.coop_store) == []
+
+
+def test_a_store_that_cannot_be_searched_at_all_is_left_as_it_was(by_name, monkeypatch):
+    monkeypatch.setitem(registry.retailer("se.coop")["capabilities"], "product_search", "unsupported")
+    result = typed(by_name, "axa", by_name.cg_store, by_name.coop_store)
+    assert [c["status"] for c in result["coverage"]] == ["complete", "unsupported"]
+    assert by_name.coop.calls == []
+
+
+def test_a_chain_low_on_name_searches_keeps_them_for_barcode_scans(by_name, monkeypatch):
+    monkeypatch.setitem(registry.retailer("se.coop"), "max_name_searches_per_hour", 2)
+    namematch._asked["se.coop"].extend([time.monotonic()] * 1)          # half the share is gone
+    assert only(typed(by_name, "axa", by_name.cg_store, by_name.coop_store), by_name.coop_store) == []

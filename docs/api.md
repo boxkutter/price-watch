@@ -388,6 +388,12 @@ with who added it.
   `also_called` (the other names). A barcode search in a store that cannot look up barcodes is
   answered by name (see the compare section) and comes back with `"via": "barcode name"`, and the
   same `like_key` as the barcode's other results so clients group them.
+- **A typed search fills the gaps.** After a search by words, each item (up to three) that one store
+  returned with a barcode is asked for in the stores that answered but did not return it: by barcode
+  where the store can look one up (`"via": "barcode"`), else by name, with the same checks as above
+  (`"via": "barcode name"`, only when the brand and size agree). The result has the item's
+  `like_key`, so it is grouped with the others. A store that cannot be searched, or that is low on
+  its name searches for the hour, is left as it was.
 - **The word list.** `GET /v1/glossary` lists English words and the Swedish word shops use (a built-in
   list, plus `custom` entries with an `id`). `POST /v1/glossary` adds one
   (`{"term": "oat drink", "canonical": "havredryck"}`), `DELETE /v1/glossary/{id}` removes one you added.

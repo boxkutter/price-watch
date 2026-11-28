@@ -9,6 +9,7 @@ import app.pricewatch.shared.format.formatUnitPrice
 import app.pricewatch.shared.format.priceChange
 import app.pricewatch.shared.format.relativeTime
 import app.pricewatch.shared.lookup.groupResults
+import app.pricewatch.shared.lookup.keepLike
 import app.pricewatch.shared.notify.NoticeKind
 import app.pricewatch.shared.notify.QuietHours
 import app.pricewatch.shared.session.NotificationPrefs
@@ -80,6 +81,38 @@ class FormatTest {
 private fun item(store: String, listing: String, price: String?, key: String? = null, name: String = "Havregryn") =
     SearchItem(productId = "p-$listing", listingId = listing, storeId = store, name = name,
         currentPrice = price, likeKey = key, brand = "AXA", size = "1.5 kg")
+
+class KeepOnlyTest {
+    private fun marmite(store: String, listing: String, size: String, key: String?, twin: String? = null) =
+        SearchItem(productId = "p-$listing", listingId = listing, storeId = store, name = "Marmite $size", brand = "Marmite", size = size,
+            currentPrice = "30", likeKey = key, likelySame = listOfNotNull(twin?.let { app.pricewatch.shared.api.LikelySame(it) }))
+
+    @Test fun onlyTheChosenProductAndItsLikelyTwinsStay() {
+        val groups = groupResults(listOf(
+            marmite("a", "a100", "100 g", "barcode:1"),
+            marmite("a", "a200", "200 g", "barcode:2"),
+            marmite("b", "b200", "200 g", null, twin = "a200"),     // another store's wording of the 200 g jar, no barcode
+            marmite("b", "b100", "100 g", null),
+            marmite("c", "c250", "250 g", "barcode:3"),
+        ))
+        val kept = keepLike("barcode:2", groups)
+        assertEquals(setOf("a200", "b200"), kept.flatMap { g -> g.offers.map { it.listingId } }.toSet())
+    }
+
+    @Test fun theTwinIsKeptWhicheverOfThePairWasChosen() {
+        val groups = groupResults(listOf(
+            marmite("a", "a200", "200 g", "barcode:2"),
+            marmite("b", "b200", "200 g", null, twin = "a200"),
+            marmite("a", "a100", "100 g", "barcode:1"),
+        ))
+        assertEquals(2, keepLike("listing:b200", groups).size)
+    }
+
+    @Test fun anUnknownCardKeepsEverything() {
+        val groups = groupResults(listOf(marmite("a", "a100", "100 g", "barcode:1"), marmite("a", "a200", "200 g", "barcode:2")))
+        assertEquals(2, keepLike("nothing", groups).size)
+    }
+}
 
 class GroupingTest {
     @Test fun sameItemInSeveralStoresIsOneCardWithTheCheapestFirst() {
