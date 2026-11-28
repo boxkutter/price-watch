@@ -155,7 +155,7 @@ def test_a_store_whose_connector_cannot_search_by_barcode_uses_linked_products(s
     unknown = ean13("400638133393")                    # a product no store has been linked for
     nothing = job_of(shops, compare(shops, gtin=unknown))["result"]
     assert rows(nothing)["se.coop"]["status"] == "unknown_mapping"
-    assert "link" in rows(nothing)["se.coop"]["detail"] and nothing["status"] == "partial"
+    assert "not known yet" in rows(nothing)["se.coop"]["detail"] and nothing["status"] == "partial"
 
 
 def retrieval_clear():
@@ -223,3 +223,61 @@ def test_a_barcode_search_also_uses_linked_products_for_stores_without_barcode_s
     unmapped = job_of(shops, shops.client.post("/v1/search/jobs", json={
         "gtin": ean13("400638133393"), "store_ids": [shops.coop_store]}))["result"]
     assert unmapped["coverage"][0]["status"] == "unknown_mapping" and unmapped["items"] == []
+
+
+# ---- stores that cannot look up a barcode are asked for the item by name -----------------------
+
+@pytest.fixture
+def by_name(shops, monkeypatch):
+    """Coop cannot look up barcodes (and no Coop listing is linked yet), as with ICA or Willys."""
+    monkeypatch.setitem(registry.retailer("se.coop")["capabilities"], "barcode_search", "unsupported")
+    mine(shops, shops.cg_store, shops.coop_store)
+    return shops
+
+
+def test_a_store_that_cannot_look_up_barcodes_is_asked_for_the_item_by_name(by_name):
+    result = job_of(by_name, compare(by_name, here_store_id=by_name.cg_store))["result"]
+    coop = rows(result)["se.coop"]
+    assert coop["status"] == "found" and coop["current_price"] == "17.50"
+    assert coop["matched_by"] == "name" and coop["matched_name"] == "Havregryn AXA 1500 g" and coop["match_score"] == 1.0
+    assert rows(result)["se.citygross"]["matched_by"] == "barcode"
+    assert result["cheapest"]["store_name"] == "Coop Häggvik" and result["complete"]
+    assert "Havregryn" in by_name.coop.calls[-1].content.decode()          # asked by name, not by barcode
+
+
+def test_the_store_that_knows_the_barcode_is_asked_first_whatever_the_order(by_name):
+    ordered = by_name.client.post("/v1/compare/barcode", json={
+        "gtin": AXA, "store_ids": [by_name.coop_store, by_name.cg_store]}).json()
+    assert [r["status"] for r in job_of(by_name, SimpleNamespace(status_code=202, json=lambda: ordered))[
+        "result"]["rows"]] == ["found", "found"]                     # the rows keep the order asked
+
+
+def test_an_item_with_another_barcode_is_not_taken_for_the_item(by_name):
+    other = ean13("400638133393")
+    by_name.coop.items[-1] = {**AXA_AT_COOP, "id": other, "ean": other}      # same name, another product
+    coop = rows(job_of(by_name, compare(by_name))["result"])["se.coop"]
+    assert coop["status"] == "not_found" and "same brand and size" in coop["detail"]
+
+
+def test_nothing_is_searched_by_name_when_nothing_says_what_the_barcode_is(by_name):
+    unknown = ean13("400638133393")
+    result = job_of(by_name, compare(by_name, gtin=unknown))["result"]
+    assert rows(result)["se.coop"]["status"] == "unknown_mapping"
+    assert not any("havregryn" in c.content.decode().casefold() for c in by_name.coop.calls)
+
+
+def test_a_store_without_any_search_is_said_to_be_unsearchable(by_name, monkeypatch):
+    monkeypatch.setitem(registry.retailer("se.coop")["capabilities"], "product_search", "unsupported")
+    row = rows(job_of(by_name, compare(by_name))["result"])["se.coop"]
+    assert row["status"] == "unknown_mapping" and "neither by barcode nor by name" in row["detail"]
+
+
+def test_a_barcode_lookup_in_search_also_finds_it_by_name_in_the_other_stores(by_name):
+    job = job_of(by_name, by_name.client.post("/v1/search/jobs", json={
+        "gtin": AXA, "store_ids": [by_name.cg_store, by_name.coop_store]}))
+    result = job["result"]
+    assert {i["store_id"] for i in result["items"]} == {by_name.cg_store, by_name.coop_store}
+    coop = next(i for i in result["items"] if i["store_id"] == by_name.coop_store)
+    assert coop["current_price"] == "17.50" and coop["via"] == "barcode name"
+    assert coop["like_key"] == next(i for i in result["items"] if i["store_id"] == by_name.cg_store)["like_key"]
+    assert all(c["status"] == "complete" for c in result["coverage"])

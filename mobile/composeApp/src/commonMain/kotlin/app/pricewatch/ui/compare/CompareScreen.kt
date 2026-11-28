@@ -200,6 +200,7 @@ private fun CompareRowCard(row: CompareRow, model: AppModel, isHere: Boolean, mo
                         row.ageSeconds?.takeIf { row.source == "catalogue" }?.let { ageWords(it) },
                     ).joinToString(" · ")
                     if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = muted)
+                    if (row.matchedBy == "name") Text("Matched by name: ${row.matchedName ?: "same brand and size"}", style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 } else Text(statusWords(row), style = MaterialTheme.typography.bodySmall, color = muted)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (row.isCheapest && found) Pill("Cheapest", priceColors.cheaperContainer, priceColors.cheaper)
@@ -228,7 +229,7 @@ private fun ageWords(seconds: Long) = when {
 private fun statusWords(row: CompareRow) = when (row.status) {
     "not_found" -> "Does not sell this"
     "unknown" -> "Not checked yet"
-    "unknown_mapping" -> "Cannot be searched by barcode"
+    "unknown_mapping" -> if (row.detail?.contains("neither") == true) "Cannot be searched here" else "Cannot be searched: what this barcode is is not known yet"
     "paused", "disabled" -> "Switched off for now"
     else -> row.detail ?: row.status.replace('_', ' ')
 }

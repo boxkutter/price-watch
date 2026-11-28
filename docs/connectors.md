@@ -138,7 +138,7 @@ tested whether the protocol is general. It held, and gained these, all optional 
 | A retailer with one national online assortment has no store directory | `stores` in the manifest: the service creates them on start-up and install, so nobody has to run discovery |
 | The site publishes pages, not an API | `PoliteClient.get_text()` and `json_ld(html)` in the kit (the schema.org data a product page embeds) |
 | A page's canonical address needs a name the id does not give | `follow_redirects` (same allowed host only) |
-| The site cannot be searched, or cannot look up a barcode | The service now **asks only for what `capabilities` says**: a store without `product_search` answers a name search with `unsupported` (no request is made) and refuses a search monitor; one without `barcode_search` is asked about the SKUs already linked to a barcode (`unknown_mapping` when none are) |
+| The site cannot be searched, or cannot look up a barcode | The service now **asks only for what `capabilities` says**: a store without `product_search` answers a name search with `unsupported` (no request is made) and refuses a search monitor; one without `barcode_search` is asked about the SKUs already linked to a barcode, or else for the item by name once something says what the barcode is (`unknown_mapping` when nothing does) |
 | The retailer states when automated visits are welcome | `scheduled_window_utc` (background checks only; people's own requests are never delayed) |
 | A product exists but shows no price | `Collected.notes` explains it ("in store only"); the product is `missing`, never a zero price |
 | Member-only prices | Already supported: `OfferData.eligibility = "member"`; the shelf price is never replaced by a member price |

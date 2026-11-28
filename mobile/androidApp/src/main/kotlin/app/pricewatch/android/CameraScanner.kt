@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -48,7 +49,7 @@ private fun Context.lifecycleOwner(): LifecycleOwner? {
 
 /** The camera, reading barcodes; asks for the camera permission first and says plainly when it is refused. */
 @Composable
-fun CameraScanner(modifier: Modifier, onCode: (String) -> Unit) {
+fun CameraScanner(modifier: Modifier, guideWidthFraction: Float, guideHeight: Dp, onCode: (String) -> Unit) {
     val context = LocalContext.current
     var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
     var asked by remember { mutableStateOf(false) }
@@ -70,6 +71,8 @@ fun CameraScanner(modifier: Modifier, onCode: (String) -> Unit) {
     val executor = remember { Executors.newSingleThreadExecutor() }
     val decoder = remember { BarcodeDecoder() }
     val delivered = remember { AtomicBoolean(false) }
+    val steady = remember { Steadiness() }
+    val guideHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) { guideHeight.toPx() }
     val previewView = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
 
     DisposableEffect(owner) {
@@ -88,8 +91,12 @@ fun CameraScanner(modifier: Modifier, onCode: (String) -> Unit) {
                             // the brightness plane can have padding at the end of each row
                             for (row in 0 until h) { buffer.position(row * plane.rowStride); buffer.get(luma, row * w, w) }
                             val (upright, uw, uh) = BarcodeDecoder.rotate(luma, w, h, image.imageInfo.rotationDegrees)
-                            decoder.decode(upright, uw, uh)?.let { code ->
-                                if (delivered.compareAndSet(false, true)) ContextCompat.getMainExecutor(context).execute { onCode(code) }
+                            // read only inside the guide, and only a code seen in two frames running
+                            val crop = BarcodeDecoder.cropFor(previewView.width, previewView.height, uw, uh, guideWidthFraction, guideHeightPx)
+                            decoder.decode(upright, uw, uh, crop)?.let { code ->
+                                if (steady.see(code, System.currentTimeMillis()) && delivered.compareAndSet(false, true)) {
+                                    ContextCompat.getMainExecutor(context).execute { onCode(code) }
+                                }
                             }
                         }
                     } finally {

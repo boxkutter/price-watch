@@ -385,7 +385,9 @@ with who added it.
   only its author or an administrator can `DELETE /v1/products/{id}/names/{name_id}`. A name search
   that matches an alternative name finds the product in a shop that words it differently: the shop's
   own listing is looked up by its id and comes back with `"via": "alternative name"`. Results carry
-  `also_called` (the other names).
+  `also_called` (the other names). A barcode search in a store that cannot look up barcodes is
+  answered by name (see the compare section) and comes back with `"via": "barcode name"`, and the
+  same `like_key` as the barcode's other results so clients group them.
 - **The word list.** `GET /v1/glossary` lists English words and the Swedish word shops use (a built-in
   list, plus `custom` entries with an `id`). `POST /v1/glossary` adds one
   (`{"term": "oat drink", "canonical": "havredryck"}`), `DELETE /v1/glossary/{id}` removes one you added.
@@ -426,8 +428,17 @@ draw something immediately, and the job then checks each store live:
 The finished job `result` has the same `rows` (as `rows`), now with `source: "live"`, plus `complete`
 (false if some store could not be checked) and `requests`. A row's `status` is `found`, `not_found`
 (the store does not sell it), `unknown` (never checked), `unknown_mapping` (that store cannot
-search by barcode and no listing of this product is linked to it yet), or a store-state status
-such as `paused`. With `"refresh": false` you get the known prices only, immediately, with `200`
+search by barcode, and nothing says yet what the barcode is, or the store cannot be searched by name
+either), or a store-state status such as `paused`.
+
+A store that cannot look up a barcode is **asked for the item by name**: stores that can are asked
+first, and what they return (or the catalogue, or the cached reference name) says what the barcode
+is. A name is only a guess, so a result is accepted only when its brand, package size and pack count
+agree with the product and the other words of the names mostly agree, or when it carries this very
+barcode; otherwise the row is `not_found` with the detail. Each `found` row has `matched_by`
+(`"barcode"`, or `"name"`), and for a name match `matched_name` (what the store calls it) and
+`match_score` (1.0 when the store's own barcode confirmed it). A name match takes part in the
+ranking like any other row. With `"refresh": false` you get the known prices only, immediately, with `200`
 and no job. A store-internal code (a barcode starting with 2, used for loose items) is `422`.
 
 ### Link a barcode you scanned to a product
@@ -725,7 +736,7 @@ Not available to client tokens; listed so the full surface is documented.
 | Job ends `auth_required` | The connector is missing a setting (for example an API key) |
 | Job ends `rate_limited` | The store asked the service to slow down; try later |
 | `429` on `check` | That monitor was checked less than a minute ago |
-| Compare row `unknown_mapping` | That store cannot search by barcode; link the barcode to a product listed there first |
+| Compare row `unknown_mapping` | That store cannot search by barcode, and what the barcode is is not known yet (so it cannot be searched by name), or it cannot be searched by name at all (Lidl). Search the barcode in a store that knows it first, or link it to a product |
 | Search coverage `unsupported` for a store | That store cannot be searched by name (Lidl): add its products by page link |
 | Compare row `not_found` | That store does not sell the barcode (this is an answer, not an error) |
 

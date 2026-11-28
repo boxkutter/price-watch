@@ -130,7 +130,10 @@ data class SearchItem(
     val offers: List<Offer> = emptyList(),
     /** The best price per item for this person at this store, when it beats the shelf price. */
     val best: BestOffer? = null,
+    /** "barcode name": a store that cannot look up barcodes, asked for the item by its name (brand and size agree). */
+    val via: String? = null,
 ) {
+    val foundByName: Boolean get() = via == "barcode name"
     /** What one item costs this person: the best deal, or the shelf price. */
     val effectivePrice: String? get() = best?.unitPrice ?: currentPrice
 }
@@ -288,6 +291,9 @@ data class CompareRow(
     @SerialName("source_url") val sourceUrl: String? = null,
     @SerialName("is_cheapest") val isCheapest: Boolean = false,
     @SerialName("vs_cheapest") val vsCheapest: VsCheapest? = null,
+    /** "barcode", or "name" for a store that cannot look up barcodes: then [matchedName] is what it calls the item. */
+    @SerialName("matched_by") val matchedBy: String? = null,
+    @SerialName("matched_name") val matchedName: String? = null,
 )
 
 @Serializable

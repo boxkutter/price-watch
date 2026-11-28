@@ -260,8 +260,12 @@ class LookupModel(private val graph: AppGraph, private val scope: CoroutineScope
             var failures = 0
             val chunks = chosen.chunked(5)
             try {
-                chunks.map { ids ->
+                // A barcode is found by name in stores that cannot look it up, once another store has said what
+                // it is: so the first group of stores is asked before the rest.
+                val firstAnswered = kotlinx.coroutines.CompletableDeferred<Unit>()
+                chunks.mapIndexed { index, ids ->
                     async {
+                        if (gtin != null && index > 0) firstAnswered.await()
                         try {
                             val r = api.search(query = text.takeIf { gtin == null }, gtin = gtin, storeIds = ids, fresh = fresh,
                                 onProgress = { p -> p.text?.let { _progress.value = it } })
@@ -275,6 +279,8 @@ class LookupModel(private val graph: AppGraph, private val scope: CoroutineScope
                         } catch (e: Exception) {
                             failures++
                             _error.value = e.friendly()
+                        } finally {
+                            if (index == 0) firstAnswered.complete(Unit)
                         }
                     }
                 }.awaitAll()

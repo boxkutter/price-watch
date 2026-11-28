@@ -20,6 +20,7 @@ from app.glossary import fold
 from app.gtin import normalize_gtin
 from app.ingest import add_price, ensure_listing
 from app.models import Job, Listing, Product, Store, new_id, utcnow
+from app.namematch import can_search_by_name, search_by_name, wanted_for
 from app.naming import (
     Described,
     describe,
@@ -32,6 +33,9 @@ from app.naming import (
 )
 from app.reference import best_image, reference_info
 from app.retrieval import fetch
+
+# `via` of a result that a store without barcode search returned for a barcode, matched by name
+NAME_VIA = "barcode name"
 
 
 def money(value: Decimal) -> str:
@@ -59,6 +63,7 @@ class SearchRun:
         self.job_id, self.typed, self.query, self.extra_query = job_id, typed, query, extra_query
         self.gtin, self.gtin14, self.channel, self.skips = gtin, gtin14, channel, skips
         self.fresh = fresh
+        self.wanted = None      # what the barcode is, once known: stores that cannot look it up are asked by name
         self.deadline = time.monotonic() + settings.search_time_budget_seconds
         self.lock, self.active, self.finished, self.total = threading.Lock(), [], 0, total
 
@@ -107,6 +112,24 @@ class SearchRun:
         with self.lock:
             self.finished += 1
 
+    def retrieve_by_name(self, db: Session, store: Store, connector) -> Retrieved:
+        """A store that cannot look up a barcode, asked for the item by name. Only a result shown to
+        be the same product is kept (brand, size and pack agree); it is marked as found by name."""
+        looked = search_by_name(db, store, connector, self.wanted, self.channel, fresh=self.fresh)
+        if looked.skipped:
+            return Retrieved(store.id, outcome={"store_id": store.id, "status": looked.skipped["status"],
+                                                "detail": looked.skipped.get("detail")})
+        snapshot = looked.snapshot
+        if snapshot.effective_status not in ("success", "not_found"):
+            return Retrieved(store.id, outcome={"store_id": store.id, "status": snapshot.effective_status,
+                                                "source": snapshot.source, "detail": snapshot.detail})
+        item = looked.item
+        kept = replace(snapshot, status="success" if item else "not_found", targeted=True,
+                       prices=[item] if item else [],
+                       offers=[o for o in snapshot.offers if item and item.sku in o.skus],
+                       requests=looked.requests)
+        return Retrieved(store.id, snapshot=kept, batches=[(kept, NAME_VIA)])
+
     def retrieve_store(self, db: Session, store: Store | None) -> Retrieved:
         store_id = store.id if store else ""
         connector = connector_for(store.retailer_id) if store else None
@@ -126,10 +149,14 @@ class SearchRun:
         if self.gtin14:
             by_barcode = request_for_barcode(db, store.retailer_id, self.gtin14, self.gtin)
             if by_barcode is None and not request.query:
-                return Retrieved(store_id, outcome={
-                    "store_id": store_id, "status": "unknown_mapping",
-                    "detail": "This store cannot search by barcode and no listing of this product "
-                              "is linked to it yet"})
+                if self.wanted is None or not can_search_by_name(store.retailer_id):
+                    return Retrieved(store_id, outcome={
+                        "store_id": store_id, "status": "unknown_mapping",
+                        "detail": ("This store cannot search by barcode, and what this barcode is is not "
+                                   "known yet, so it cannot be searched by name" if can_search_by_name(
+                                       store.retailer_id) else
+                                   "This store can be searched neither by barcode nor by name")})
+                return self.retrieve_by_name(db, store, connector)
             if by_barcode is not None:
                 request = ScanRequest(query=request.query, skus=by_barcode.skus, gtins=by_barcode.gtins)
         snapshot, skipped = fetch(db, store, connector, self.channel, request, fresh=self.fresh)
@@ -205,13 +232,28 @@ def process_search(db: Session, job: Job) -> dict:
         groups.setdefault(store.retailer_id if store else "?", []).append(store_id)
     progress.report(job.id, "Asking the stores...", 0, len(store_ids))
     retrieved: dict[str, Retrieved] = {}
-    if len(groups) <= 1:
-        for group in groups.values():
-            retrieved.update(run.retrieve_group(group))
-    else:
-        with ThreadPoolExecutor(max_workers=min(len(groups), settings.search_max_parallel)) as pool:
-            for result in [f.result() for f in [pool.submit(run.retrieve_group, g) for g in groups.values()]]:
+
+    def run_groups(wanted_groups: list[list[str]]) -> None:
+        if len(wanted_groups) <= 1:
+            for group in wanted_groups:
+                retrieved.update(run.retrieve_group(group))
+            return
+        with ThreadPoolExecutor(max_workers=min(len(wanted_groups), settings.search_max_parallel)) as pool:
+            for result in [f.result() for f in [pool.submit(run.retrieve_group, g) for g in wanted_groups]]:
                 retrieved.update(result)
+
+    if gtin14:
+        # Retailers that can be asked about the barcode go first: what they return says what the
+        # barcode is, so the others (which cannot look it up) can be asked for it by name.
+        direct = [g for retailer, g in groups.items() if request_for_barcode(db, retailer, gtin14, gtin)]
+        by_name = [g for retailer, g in groups.items() if not request_for_barcode(db, retailer, gtin14, gtin)]
+        run_groups(direct)
+        learned = [p for got in retrieved.values() if got.snapshot is not None
+                   for p in got.snapshot.prices[:1]]
+        run.wanted = wanted_for(db, gtin14, learned) if by_name else None
+        run_groups(by_name)
+    else:
+        run_groups(list(groups.values()))
 
     # ---- 2. store and describe what came back, store by store in the order asked
     progress.report(job.id, "Putting the results together", len(store_ids), len(store_ids))
@@ -277,7 +319,9 @@ def process_search(db: Session, job: Job) -> dict:
                           "reference": reference_info(db, item_gtin, parts),
                           "display_name": display_name(item.name, item.brand),
                           "pack": parts.pack,
-                          "like_key": f"{like[0]}:{like[1]}" if like else None,
+                          # an item found by name is shown with the barcode's other results
+                          "like_key": (f"barcode:{gtin14}" if via == NAME_VIA and gtin14 else
+                                       f"{like[0]}:{like[1]}" if like else None),
                           "via": via,
                           "availability": item.availability, "stock_quantity": item.stock_quantity,
                           "best": best_dict(best_for(db, job.owner_id, store.retailer_id, item.current_price,

@@ -1,5 +1,12 @@
 package app.pricewatch.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -11,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.text.KeyboardOptions
@@ -31,8 +37,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -46,12 +55,8 @@ fun ScannerOverlay(model: AppModel, purpose: ScanPurpose) {
     BackHandler { model.stopScan() }
     var typing by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        model.platform.BarcodeScanner(Modifier.fillMaxSize(), model::scanned)
-        // a framing guide, purely visual
-        Box(
-            Modifier.align(Alignment.Center).fillMaxWidth(0.78f).height(150.dp).clip(RoundedCornerShape(20.dp))
-                .background(Color.White.copy(alpha = 0.08f)),
-        )
+        model.platform.BarcodeScanner(Modifier.fillMaxSize(), GuideWidthFraction, GuideHeight, model::scanned)
+        ScanGuide(Modifier.align(Alignment.Center))
         TextButton(
             onClick = { typing = true },
             modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 8.dp),
@@ -71,6 +76,36 @@ fun ScannerOverlay(model: AppModel, purpose: ScanPurpose) {
         ) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
     }
     if (typing) TypeBarcodeDialog(onDismiss = { typing = false }, onDone = { typing = false; model.scanned(it) })
+}
+
+/** The guide's size: the camera reads only inside it, so it is shared with the scanner. */
+const val GuideWidthFraction = 0.78f
+val GuideHeight = 170.dp
+
+/** A frame to hold the barcode in, and a red line sweeping up and down inside it: the barcode is read only here. */
+@Composable
+private fun ScanGuide(modifier: Modifier) {
+    val sweep = rememberInfiniteTransition(label = "scan line")
+    val position by sweep.animateFloat(
+        0.06f, 0.94f,
+        infiniteRepeatable(tween(1_400, easing = LinearEasing), RepeatMode.Reverse),
+        label = "position",
+    )
+    val red = Color(0xFFFF3B30)
+    Canvas(modifier.fillMaxWidth(GuideWidthFraction).height(GuideHeight)) {
+        val corner = 28.dp.toPx()
+        val width = 4.dp.toPx()
+        val w = size.width
+        val h = size.height
+        fun bracket(x: Float, y: Float, dx: Float, dy: Float) {
+            drawLine(Color.White, Offset(x, y), Offset(x, y + dy * corner), width, StrokeCap.Round)
+            drawLine(Color.White, Offset(x, y), Offset(x + dx * corner, y), width, StrokeCap.Round)
+        }
+        bracket(0f, 0f, 1f, 1f); bracket(w, 0f, -1f, 1f); bracket(0f, h, 1f, -1f); bracket(w, h, -1f, -1f)
+        val y = h * position
+        drawRect(Brush.verticalGradient(listOf(Color.Transparent, red.copy(alpha = 0.35f), Color.Transparent), y - 18.dp.toPx(), y + 18.dp.toPx()), Offset(0f, y - 18.dp.toPx()), Size(w, 36.dp.toPx()))
+        drawLine(red, Offset(8.dp.toPx(), y), Offset(w - 8.dp.toPx(), y), 2.dp.toPx(), StrokeCap.Round)
+    }
 }
 
 @Composable

@@ -18,6 +18,7 @@ from app.connectors.registry import connector_for
 from app.deals import best_dict, best_for, recorded_offers
 from app.ingest import add_price, ensure_listing
 from app.models import Job, Listing, PriceObservation, Store, aware, new_id, utcnow
+from app.namematch import can_search_by_name, search_by_name, wanted_for
 from app.retrieval import fetch
 
 
@@ -49,7 +50,7 @@ def _row(store: Store, status: str, **fields) -> dict:
 
 def _found(store: Store, name: str, sku: str, price: Decimal, regular: Decimal | None,
            currency: str, unit: tuple | None, availability: str | None, observed_at,
-           source: str, url: str | None, best: dict | None = None) -> dict:
+           source: str, url: str | None, best: dict | None = None, matched: dict | None = None) -> dict:
     """A store's price for the item. `current_price` is what one costs on the shelf; `best` is the
     cheapest way this person can buy it (a multi-buy, a percentage off, a member price) and
     `effective_price` the price per item that comes to: the one stores are ranked by."""
@@ -59,7 +60,9 @@ def _found(store: Store, name: str, sku: str, price: Decimal, regular: Decimal |
                 unit_price={"amount": str(unit[0]), "unit": unit[1]} if unit else None,
                 availability=availability, observed_at=observed_at,
                 age_seconds=max(0, int((utcnow() - aware(observed_at)).total_seconds())),
-                source=source, source_url=url)
+                source=source, source_url=url, matched_by=matched["by"] if matched else "barcode",
+                matched_name=matched["name"] if matched else None,
+                match_score=matched["score"] if matched else None)
 
 
 def known_rows(db: Session, gtin14: str, stores: list[Store], user_id: str | None = None) -> list[dict]:
@@ -116,47 +119,67 @@ def process_compare(db: Session, job: Job) -> dict:
     gtin14, given = payload["gtin14"], payload.get("given")
     stores = [s for s in (db.get(Store, sid) for sid in payload["store_ids"]) if s]
     run_id, now = new_id(), utcnow()
-    rows: list[dict] = []
     requests, complete = 0, True
-    for store in stores:
+    by_store: dict[str, dict] = {}
+    asked = {s.id: request_for_barcode(db, s.retailer_id, gtin14, given) for s in stores}
+    learned: list = []          # what stores that know the barcode called it: the others are asked by name
+    # stores that can be asked about the barcode first: what they return says what to look for elsewhere
+    for store in sorted(stores, key=lambda s: asked[s.id] is None):
         connector = connector_for(store.retailer_id)
         if connector is None:
-            rows.append(_row(store, "unsupported", detail="The store's connector is not installed"))
+            by_store[store.id] = _row(store, "unsupported", detail="The store's connector is not installed")
             complete = False
             continue
-        request = request_for_barcode(db, store.retailer_id, gtin14, given)
-        if request is None:
-            rows.append(_row(store, "unknown_mapping", detail=(
-                "This store cannot search by barcode and no listing of this product is linked to "
-                "it yet; link its barcode to the product here first")))
-            complete = False
-            continue
-        snapshot, skipped = fetch(db, store, connector, "online", request)
+        wanted = None
+        if asked[store.id] is None:
+            wanted = wanted_for(db, gtin14, learned)
+            if wanted is None or not can_search_by_name(store.retailer_id):
+                by_store[store.id] = _row(store, "unknown_mapping", detail=(
+                    "This store cannot search by barcode, and what this barcode is is not known yet "
+                    "so it cannot be searched by name" if can_search_by_name(store.retailer_id) else
+                    "This store can be searched neither by barcode nor by name"))
+                complete = False
+                continue
+            looked = search_by_name(db, store, connector, wanted)
+            snapshot, skipped, item = looked.snapshot, looked.skipped, looked.item
+            requests += looked.requests
+        else:
+            snapshot, skipped = fetch(db, store, connector, "online", asked[store.id])
+            item = None
+            requests += snapshot.requests if snapshot else 0
         if skipped:
-            rows.append(_row(store, skipped["status"], detail=skipped.get("detail")))
+            by_store[store.id] = _row(store, skipped["status"], detail=skipped.get("detail"))
             complete = False
             continue
-        requests += snapshot.requests
         status = snapshot.effective_status
-        if status == "not_found" or (status == "success" and not snapshot.prices):
-            rows.append(_row(store, "not_found", detail="This store does not list that barcode"))
+        if wanted and item is None and status in ("success", "not_found"):
+            by_store[store.id] = _row(store, "not_found", detail=(
+                f"Searched by name ({wanted.queries[0]}): no item of the same brand and size"))
             continue
-        if status != "success" or not snapshot.prices:
-            rows.append(_row(store, status, detail=snapshot.detail))
+        if not wanted and (status == "not_found" or (status == "success" and not snapshot.prices)):
+            by_store[store.id] = _row(store, "not_found", detail="This store does not list that barcode")
+            continue
+        if status != "success" or not (item or snapshot.prices):
+            by_store[store.id] = _row(store, status, detail=snapshot.detail)
             complete = False
             continue
-        item = snapshot.prices[0]
+        item = item or snapshot.prices[0]
         if (item.currency != "SEK" or not item.current_price.is_finite() or item.current_price < 0
                 or item.channel != "online"):
-            rows.append(_row(store, "invalid_data", detail="No usable price"))
+            by_store[store.id] = _row(store, "invalid_data", detail="No usable price")
             complete = False
             continue
+        if not wanted:
+            learned.append(item)
         listing = ensure_listing(db, store, item)
         unit = add_price(db, listing, item, run_id, now)
         offers = [o for o in snapshot.offers if item.sku in o.skus]
         best = best_dict(best_for(db, job.owner_id, store.retailer_id, item.current_price, offers))
-        rows.append(_found(store, listing.name, item.sku, item.current_price, item.regular_price,
-                           item.currency, unit, item.availability, now, "live", item.source_url, best))
+        matched = {"by": "name", "name": item.name, "score": looked.score} if wanted else None
+        by_store[store.id] = _found(store, listing.name, item.sku, item.current_price, item.regular_price,
+                                    item.currency, unit, item.availability, now, "live",
+                                    item.source_url, best, matched)
+    rows = [by_store[s.id] for s in stores]
     product = product_for_gtin(db, gtin14)
     summary = summarize(rows, payload.get("here_store_id"))
     # The result is stored as JSON, so timestamps become ISO strings here.
@@ -165,3 +188,4 @@ def process_compare(db: Session, job: Job) -> dict:
         "gtin14": gtin14, "here_store_id": payload.get("here_store_id"),
         "product": product_summary(db, product) if product else None,
         "rows": rows, **summary, "requests": requests})
+

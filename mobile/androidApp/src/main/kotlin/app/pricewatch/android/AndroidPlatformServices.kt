@@ -135,5 +135,6 @@ class AndroidPlatformServices(
     // ---- camera ----------------------------------------------------------------------------------
 
     @Composable
-    override fun BarcodeScanner(modifier: Modifier, onCode: (String) -> Unit) = CameraScanner(modifier, onCode)
+    override fun BarcodeScanner(modifier: Modifier, guideWidthFraction: Float, guideHeight: androidx.compose.ui.unit.Dp, onCode: (String) -> Unit) =
+        CameraScanner(modifier, guideWidthFraction, guideHeight, onCode)
 }

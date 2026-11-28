@@ -38,5 +38,6 @@ interface PlatformServices {
 
     /** A camera view that reads barcodes and calls [onCode] with each new code it sees. */
     @Composable
-    fun BarcodeScanner(modifier: Modifier, onCode: (String) -> Unit)
+    /** The camera, reading barcodes inside the on-screen guide ([guideWidthFraction] of the width, [guideHeight] tall, centred). */
+    fun BarcodeScanner(modifier: Modifier, guideWidthFraction: Float, guideHeight: androidx.compose.ui.unit.Dp, onCode: (String) -> Unit)
 }

@@ -278,6 +278,7 @@ private fun GroupSheet(group: ProductGroup, model: AppModel, watched: Set<String
                                 item.availability == "out_of_stock" -> "Out of stock"
                                 else -> null
                             }
+                            if (item.foundByName) Text("Matched by name (same brand and size)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (note != null) Text(note, style = MaterialTheme.typography.bodySmall, color = if (best != null || offer != null) priceColors.offer else MaterialTheme.colorScheme.onSurfaceVariant)
                             if (isCheapest) Pill("Cheapest", priceColors.cheaperContainer, priceColors.cheaper, Modifier.padding(top = 4.dp))
                         }
