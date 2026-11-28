@@ -899,6 +899,11 @@ const spreadOf=(groups,i)=>i.like_key?new Set(groups[i.like_key].map(x=>x.store_
 // the offer a result is filed under: a public one first, else a members-only one, else none
 const mainOffer=i=>(i.offers||[]).find(o=>o.eligibility!=='member')||(i.offers||[])[0]||null;
 const offerRank=i=>{const o=mainOffer(i);return !o?2:o.eligibility==='member'?1:0};
+// "1.5 kg", "330 ml", "0.33 L", "6 st" as a number in g, ml or pieces (grams, millilitres and pieces are told apart); null when it is none of these
+function sizeAmount(i){const m=/^\s*(\d+(?:[.,]\d+)?)\s*(kg|g|l|dl|cl|ml|st|pcs)\s*$/i.exec(i.size||'');if(!m)return null;
+ const v=parseFloat(m[1].replace(',','.')),u=m[2].toLowerCase();
+ return u==='g'?v:u==='kg'?v*1000:u==='ml'?1e9+v:u==='cl'?1e9+v*10:u==='dl'?1e9+v*100:u==='l'?1e9+v*1000:2e9+v}
+const sizeRank=i=>{const a=sizeAmount(i);return a==null?Infinity:a};
 function sortedItems(items,groups){
  const by=(a,b)=>String(a).localeCompare(String(b),'sv',{sensitivity:'base'});
  const key={
@@ -906,7 +911,11 @@ function sortedItems(items,groups){
   match:(a,b)=>spreadOf(groups,b)-spreadOf(groups,a)||(a.like_key?0:1)-(b.like_key?0:1)||by(a.like_key||'',b.like_key||'')||priceOf(a)-priceOf(b),
   // everything on offer together at the top (public offers, then members-only), grouped by the offer, then those with none
   offers:(a,b)=>offerRank(a)-offerRank(b)||by((mainOffer(a)||{}).terms||'',(mainOffer(b)||{}).terms||''),
-  name:(a,b)=>by(a.display_name||a.name,b.display_name||b.name),store:(a,b)=>by(sname(a.store_id),sname(b.store_id))};
+  name:(a,b)=>by(a.display_name||a.name,b.display_name||b.name),store:(a,b)=>by(sname(a.store_id),sname(b.store_id)),
+  price:(a,b)=>priceOf(a)-priceOf(b),pricehigh:(a,b)=>priceOf(b)-priceOf(a),
+  // no brand or size comes last, whichever way
+  brand:(a,b)=>(a.brand?0:1)-(b.brand?0:1)||by(a.brand||'',b.brand||''),
+  size:(a,b)=>sizeRank(a)-sizeRank(b),sizebig:(a,b)=>(sizeAmount(a)==null?1:0)-(sizeAmount(b)==null?1:0)||sizeRank(b)-sizeRank(a)};
  const order=[resultSort,...['match','name','store'].filter(k=>k!==resultSort)];
  // within an offer, the same item stays together
  return [...items].sort((a,b)=>{for(const k of order){const c=key[k](a,b);if(c)return c}return 0});
@@ -952,7 +961,7 @@ function showResults(job,target,note,problems){
  const watched=new Set(monitors.filter(m=>m.type==='exact_product'&&m.conditions).map(m=>m.conditions.listing_id));
  const select=(name,label,opts,cur)=>`<label class="small">${label} <select data-${name}><option value="">All</option>${opts.map(([k,l])=>`<option value="${esc(k)}"${k===cur?' selected':''}>${esc(l)}</option>`).join('')}</select></label>`;
  const bar=`<div class="toolbar">`+
-  `<label class="small">Sort by <select data-sort>${[['match','Same item'],['offers','Offers'],['name','Name'],['store','Store']].map(([k,l])=>`<option value="${k}"${k===resultSort?' selected':''}>${l}</option>`).join('')}</select></label>`+
+  `<label class="small">Sort by <select data-sort>${[['match','Same item'],['price','Price: low to high'],['pricehigh','Price: high to low'],['name','Name'],['brand','Brand'],['size','Size: small to large'],['sizebig','Size: large to small'],['offers','Offers'],['store','Store']].map(([k,l])=>`<option value="${k}"${k===resultSort?' selected':''}>${l}</option>`).join('')}</select></label>`+
   (brands.length>1?select('brand','Brand',brands,resultBrand):'')+(sizes.length>1?select('size','Size',sizes,resultSize):'')+
   `<span class="muted small">${items.length===all.length?all.length+' result(s)':items.length+' of '+all.length+' shown'}</span>`+
   (kept?`<button type="button" class="btn-sm" data-keep-clear title="Show every result again">Only ${esc(kept.display_name||kept.name)} · show all</button>`:'')+

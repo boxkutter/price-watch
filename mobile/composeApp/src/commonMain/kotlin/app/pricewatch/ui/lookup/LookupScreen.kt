@@ -2,6 +2,9 @@ package app.pricewatch.ui.lookup
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -60,7 +63,15 @@ import app.pricewatch.shared.format.formatMoney
 import app.pricewatch.shared.format.shortDate
 import app.pricewatch.shared.format.toAmount
 import app.pricewatch.shared.lookup.ProductGroup
+import app.pricewatch.shared.lookup.Facet
+import app.pricewatch.shared.lookup.ResultFilter
+import app.pricewatch.shared.lookup.SortBy
+import app.pricewatch.shared.lookup.brandFacets
+import app.pricewatch.shared.lookup.filterGroups
 import app.pricewatch.shared.lookup.keepLike
+import app.pricewatch.shared.lookup.sizeFacets
+import app.pricewatch.shared.lookup.sortGroups
+import app.pricewatch.ui.LookupModel
 import app.pricewatch.ui.AppModel
 import app.pricewatch.ui.ScanPurpose
 import app.pricewatch.ui.Tab
@@ -86,6 +97,8 @@ fun LookupScreen(model: AppModel) {
     val progress by lookup.progress.collectAsState()
     val results by lookup.results.collectAsState()
     val keep by lookup.keep.collectAsState()
+    val sort by lookup.sort.collectAsState()
+    val filter by lookup.filter.collectAsState()
     val problems by lookup.problems.collectAsState()
     val error by lookup.error.collectAsState()
     val linkUrl by lookup.linkUrl.collectAsState()
@@ -140,7 +153,8 @@ fun LookupScreen(model: AppModel) {
         }
 
         val all = results
-        val groups = if (all != null && keep != null) keepLike(keep!!, all) else all
+        val kept = if (all != null && keep != null) keepLike(keep!!, all) else all
+        val groups = kept?.let { sortGroups(filterGroups(it, filter), sort) }
         if (groups == null && linkUrl == null) item {
             EmptyState(
                 icon = Icons.Default.Search,
@@ -152,13 +166,17 @@ fun LookupScreen(model: AppModel) {
             )
         }
         if (groups != null) {
-            if (groups.isEmpty() && !busy && error == null) item {
+            if (kept!!.isEmpty() && !busy && error == null) item {
                 EmptyState(Icons.Default.Search, "Nothing found", "No store listed \"${query.trim()}\". Try fewer or different words, or a barcode.")
             }
-            if (all != null && groups.size < all.size) item {
+            if (kept.size > 1 || filter.active) item { ResultControls(kept, filter, sort, groups.size, lookup) }
+            if (groups.isEmpty() && kept.isNotEmpty()) item {
+                Text("No result matches these filters.", Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (all != null && kept.size < all.size) item {
                 FilterChip(
                     selected = true, onClick = { lookup.keepOnly(null) },
-                    label = { Text("Only this product · show ${all.size - groups.size} hidden") },
+                    label = { Text("Only this product · show ${all.size - kept.size} hidden") },
                     trailingIcon = { Icon(Icons.Default.Clear, "Show everything", Modifier.size(18.dp)) },
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
@@ -191,6 +209,59 @@ fun LookupScreen(model: AppModel) {
     if (pickingStores) {
         StorePickerDialog(model, storeScope, onDismiss = { pickingStores = false }, onChoose = { lookup.setScope(it); pickingStores = false })
     }
+}
+
+/** Sort and filter what was found: choose several brands and sizes at once; a result has to match every filter that is set. */
+@Composable
+private fun ResultControls(found: List<ProductGroup>, filter: ResultFilter, sort: SortBy, shown: Int, lookup: LookupModel) {
+    val brands = remember(found) { brandFacets(found) }
+    val sizes = remember(found) { sizeFacets(found) }
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            MenuChip("Sort: ${sort.label}", selected = sort != SortBy.Match) { close ->
+                SortBy.entries.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option.label) },
+                        leadingIcon = { if (option == sort) Icon(Icons.Default.Check, null, Modifier.size(18.dp)) else Spacer(Modifier.size(18.dp)) },
+                        onClick = { lookup.setSort(option); close() },
+                    )
+                }
+            }
+            if (brands.size > 1 || filter.brands.isNotEmpty()) {
+                MenuChip(if (filter.brands.isEmpty()) "Brand" else "Brand (${filter.brands.size})", selected = filter.brands.isNotEmpty()) { _ ->
+                    brands.forEach { f -> FacetItem(f, f.key in filter.brands) { lookup.toggleBrand(f.key) } }
+                }
+            }
+            if (sizes.size > 1 || filter.sizes.isNotEmpty()) {
+                MenuChip(if (filter.sizes.isEmpty()) "Size" else "Size (${filter.sizes.size})", selected = filter.sizes.isNotEmpty()) { _ ->
+                    sizes.forEach { f -> FacetItem(f, f.key in filter.sizes) { lookup.toggleSize(f.key) } }
+                }
+            }
+            if (filter.active) TextButton(onClick = lookup::clearFilters) { Text("Clear filters") }
+        }
+        if (filter.active) Text("$shown of ${found.size} shown", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun MenuChip(label: String, selected: Boolean, content: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        FilterChip(
+            selected = selected, onClick = { open = true }, label = { Text(label) },
+            trailingIcon = { Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(18.dp)) },
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) { content { open = false } }
+    }
+}
+
+@Composable
+private fun FacetItem(facet: Facet, checked: Boolean, onToggle: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text("${facet.label} (${facet.count})") },
+        leadingIcon = { Checkbox(checked, onCheckedChange = null) },
+        onClick = onToggle,
+    )
 }
 
 @Composable

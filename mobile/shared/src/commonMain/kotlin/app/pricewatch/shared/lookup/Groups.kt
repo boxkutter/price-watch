@@ -10,6 +10,9 @@ data class ProductGroup(
     val title: String,
     val subtitle: String,
     val image: ImageRef?,
+    /** What the stores call the brand and the size of it, when they say. */
+    val brand: String? = null,
+    val size: String? = null,
     /** One entry per store, cheapest first; stores with no price come last. */
     val offers: List<SearchItem>,
 ) {
@@ -43,6 +46,8 @@ fun groupResults(items: List<SearchItem>): List<ProductGroup> {
             title = lead.displayName ?: lead.name,
             subtitle = listOfNotNull(lead.brand, lead.size, lead.pack).joinToString(" · "),
             image = sorted.firstNotNullOfOrNull { it.image },
+            brand = sorted.firstNotNullOfOrNull { it.brand },
+            size = sorted.firstNotNullOfOrNull { it.size },
             offers = sorted,
         )
     }

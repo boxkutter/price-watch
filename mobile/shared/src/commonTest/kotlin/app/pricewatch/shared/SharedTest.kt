@@ -8,7 +8,14 @@ import app.pricewatch.shared.format.formatMoney
 import app.pricewatch.shared.format.formatUnitPrice
 import app.pricewatch.shared.format.priceChange
 import app.pricewatch.shared.format.relativeTime
+import app.pricewatch.shared.lookup.ResultFilter
+import app.pricewatch.shared.lookup.SortBy
+import app.pricewatch.shared.lookup.brandFacets
+import app.pricewatch.shared.lookup.filterGroups
 import app.pricewatch.shared.lookup.groupResults
+import app.pricewatch.shared.lookup.sizeAmount
+import app.pricewatch.shared.lookup.sizeFacets
+import app.pricewatch.shared.lookup.sortGroups
 import app.pricewatch.shared.lookup.keepLike
 import app.pricewatch.shared.notify.NoticeKind
 import app.pricewatch.shared.notify.QuietHours
@@ -81,6 +88,64 @@ class FormatTest {
 private fun item(store: String, listing: String, price: String?, key: String? = null, name: String = "Havregryn") =
     SearchItem(productId = "p-$listing", listingId = listing, storeId = store, name = name,
         currentPrice = price, likeKey = key, brand = "AXA", size = "1.5 kg")
+
+class SortAndFilterTest {
+    private fun jar(listing: String, name: String, brand: String?, size: String?, price: String?, store: String = "a", key: String? = null) =
+        SearchItem(productId = "p-$listing", listingId = listing, storeId = store, name = name, brand = brand, size = size, currentPrice = price, likeKey = key ?: "listing:$listing")
+
+    private val groups = groupResults(listOf(
+        jar("1", "Margarin Flora", "Flora", "500 g", "32.00"),
+        jar("2", "Margarin Becel", "Becel", "1 kg", "58.00"),
+        jar("3", "Margarin Bregott", "Bregott", "250 g", "21.50"),
+        jar("4", "Margarin Flora", "Flora", "1 kg", "55.00"),
+        jar("5", "Margarin lösvikt", null, null, null),
+        jar("6", "Margarin Flora", "flora", "500 g", "30.00", store = "b", key = "listing:1"),     // another store's twin of 1, brand in lower case
+    ))
+
+    private fun titles(list: List<app.pricewatch.shared.lookup.ProductGroup>) = list.map { it.offers.first().listingId }
+
+    @Test fun priceSortsPutWhatHasNoPriceLast() {
+        assertEquals(listOf("3", "6", "4", "2", "5"), titles(sortGroups(groups, SortBy.PriceLow)))
+        assertEquals(listOf("2", "4", "6", "3", "5"), titles(sortGroups(groups, SortBy.PriceHigh)))
+    }
+
+    @Test fun sizeSortsByAmountNotByTheLetters() {
+        assertEquals(listOf("3", "6"), titles(sortGroups(groups, SortBy.SizeSmall)).take(2))        // 250 g, then 500 g
+        assertEquals("5", titles(sortGroups(groups, SortBy.SizeSmall)).last(), "no size: last")
+        assertEquals(listOf("2", "4"), titles(sortGroups(groups, SortBy.SizeLarge)).take(2))      // the 1 kg ones
+    }
+
+    @Test fun brandSortIgnoresCapitalsAndLeavesNoBrandLast() {
+        assertEquals(listOf("2", "3"), titles(sortGroups(groups, SortBy.Brand)).take(2))
+        assertEquals("5", titles(sortGroups(groups, SortBy.Brand)).last())
+    }
+
+    @Test fun theSameItemInTwoStoresComesFirstInBestMatch() {
+        assertEquals(2, sortGroups(groups, SortBy.Match).first().storeCount)
+    }
+
+    @Test fun severalFiltersAreAllApplied() {
+        val flora = ResultFilter(brands = setOf("flora"))
+        assertEquals(2, filterGroups(groups, flora).size)
+        assertEquals(1, filterGroups(groups, flora.copy(sizes = setOf("1 kg"))).size)
+        assertEquals(3, filterGroups(groups, ResultFilter(sizes = setOf("1 kg", "250 g"))).size)       // several sizes: either
+        assertEquals(groups.size, filterGroups(groups, ResultFilter()).size)
+    }
+
+    @Test fun facetsCountEachBrandOnceWhateverTheCapitalsAndListSizesSmallestFirst() {
+        val brands = brandFacets(groups)
+        assertEquals(listOf("Becel", "Bregott", "Flora"), brands.map { it.label })
+        assertEquals(2, brands.single { it.key == "flora" }.count)
+        assertEquals(listOf("250 g", "500 g", "1 kg"), sizeFacets(groups).map { it.label })
+    }
+
+    @Test fun sizesAreReadInTheirUnits() {
+        assertEquals(1500.0, sizeAmount("1.5 kg")!!.second)
+        assertEquals(330.0, sizeAmount("33 cl")!!.second)
+        assertEquals(1000.0, sizeAmount("1 L")!!.second)
+        assertEquals(null, sizeAmount("a big one"))
+    }
+}
 
 class KeepOnlyTest {
     private fun marmite(store: String, listing: String, size: String, key: String?, twin: String? = null) =

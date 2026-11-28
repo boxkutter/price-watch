@@ -12,6 +12,8 @@ import app.pricewatch.shared.api.CheapestRef
 import app.pricewatch.shared.format.asBarcode
 import app.pricewatch.shared.format.toAmount
 import app.pricewatch.shared.lookup.ProductGroup
+import app.pricewatch.shared.lookup.ResultFilter
+import app.pricewatch.shared.lookup.SortBy
 import app.pricewatch.shared.lookup.groupResults
 import app.pricewatch.shared.api.SearchItem
 import app.pricewatch.shared.notify.EventDescriber
@@ -258,6 +260,17 @@ class LookupModel(private val graph: AppGraph, private val scope: CoroutineScope
     /** The card the person chose to keep: only it and its likely twins are shown. Null: everything found is shown. */
     val keep: StateFlow<String?> = _keep.asStateFlow()
     fun keepOnly(key: String?) { _keep.value = key }
+    private val _sort = MutableStateFlow(SortBy.Match)
+    val sort: StateFlow<SortBy> = _sort.asStateFlow()
+    fun setSort(by: SortBy) { _sort.value = by }
+    private val _filter = MutableStateFlow(ResultFilter())
+
+    /** What is kept of the results; cleared by a new search, since another search has other brands and sizes. */
+    val filter: StateFlow<ResultFilter> = _filter.asStateFlow()
+    fun toggleBrand(key: String) = _filter.update { it.copy(brands = it.brands.toggled(key)) }
+    fun toggleSize(key: String) = _filter.update { it.copy(sizes = it.sizes.toggled(key)) }
+    fun clearFilters() { _filter.value = ResultFilter() }
+    private fun Set<String>.toggled(key: String) = if (key in this) this - key else this + key
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
     private val _linkUrl = MutableStateFlow<String?>(null)
@@ -270,7 +283,7 @@ class LookupModel(private val graph: AppGraph, private val scope: CoroutineScope
 
     fun clearQuery() {
         job?.cancel()
-        _query.value = ""; _results.value = null; _problems.value = emptyList(); _error.value = null; _keep.value = null
+        _query.value = ""; _results.value = null; _problems.value = emptyList(); _error.value = null; _keep.value = null; _filter.value = ResultFilter()
         _linkUrl.value = null; _busy.value = false; _progress.value = null
     }
 
@@ -283,7 +296,7 @@ class LookupModel(private val graph: AppGraph, private val scope: CoroutineScope
             return
         }
         _linkUrl.value = null
-        _keep.value = null
+        _keep.value = null; _filter.value = ResultFilter()
         val gtin = asBarcode(text)
         if (gtin == null && text.length < 2) { _error.value = "Type at least two letters."; return }
         val mine = directory.mine.value
