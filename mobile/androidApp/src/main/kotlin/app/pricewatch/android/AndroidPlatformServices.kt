@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import app.pricewatch.shared.AppGraph
 import app.pricewatch.shared.api.ApiException
@@ -130,6 +132,26 @@ class AndroidPlatformServices(
         } finally {
             connection.disconnect()
         }
+    }
+
+    // ---- a shop's browser check --------------------------------------------------------------------
+
+    private val pageRequest = kotlinx.coroutines.flow.MutableStateFlow<PageRequest?>(null)
+
+    override suspend fun loadPage(url: String, ready: List<String>): String? {
+        val request = PageRequest(url, ready, kotlinx.coroutines.CompletableDeferred())
+        pageRequest.value = request
+        try {
+            return request.result.await()
+        } finally {
+            if (pageRequest.value === request) pageRequest.value = null
+        }
+    }
+
+    @Composable
+    override fun PageHost() {
+        val request by pageRequest.collectAsState()
+        request?.let { PageDialog(it) }
     }
 
     // ---- camera ----------------------------------------------------------------------------------

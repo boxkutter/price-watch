@@ -48,7 +48,7 @@ class Messages {
     fun say(text: String) { flow.tryEmit(text) }
 }
 
-class MonitorModel(private val graph: AppGraph, private val scope: CoroutineScope, private val directory: Directory, private val messages: Messages) {
+class MonitorModel(private val graph: AppGraph, private val scope: CoroutineScope, private val directory: Directory, private val messages: Messages, private val browserCheck: BrowserCheck) {
     private val api get() = graph.api
 
     private val _items = MutableStateFlow<List<Monitor>>(emptyList())
@@ -77,11 +77,46 @@ class MonitorModel(private val graph: AppGraph, private val scope: CoroutineScop
     /** Listing ids already being watched, so Lookup can show "Watching". */
     fun watchedListingIds(): Set<String> = _items.value.mapNotNull { it.conditions.listingId }.toSet()
 
+    private val _verifications = MutableStateFlow<List<app.pricewatch.shared.api.Verification>>(emptyList())
+
+    /** Checks waiting for the person to complete a shop's browser check. */
+    val verifications: StateFlow<List<app.pricewatch.shared.api.Verification>> = _verifications.asStateFlow()
+    private val _verifying = MutableStateFlow(false)
+    val verifying: StateFlow<Boolean> = _verifying.asStateFlow()
+
+    /** The person completes the shops' browser checks, one page at a time, and the pages go back so the checks finish. */
+    fun verify() {
+        if (_verifying.value) return
+        scope.launch {
+            _verifying.value = true
+            try {
+                val waiting = api.verifications()
+                val pages = browserCheck.pages(waiting.map { it.challenge })
+                var done = 0
+                for (w in waiting) {
+                    val html = pages[w.url] ?: continue
+                    api.givePage(w.monitorId, w.url, html)
+                    done++
+                }
+                if (done > 0) messages.say(if (done == 1) "Checked 1 product" else "Checked $done products")
+                _items.value = api.monitors()
+                _verifications.value = api.verifications()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.say(e.friendly())
+            } finally {
+                _verifying.value = false
+            }
+        }
+    }
+
     fun refresh() {
         scope.launch {
             _loading.value = true
             try {
                 _items.value = api.monitors()
+                _verifications.value = runCatching { api.verifications() }.getOrDefault(_verifications.value)
                 _error.value = null
             } catch (e: CancellationException) {
                 throw e
@@ -194,11 +229,11 @@ class MonitorModel(private val graph: AppGraph, private val scope: CoroutineScop
 
     fun clear() {
         _items.value = emptyList(); _activity.value = emptyList(); _selected.value = null
-        _error.value = null; _loadedOnce.value = false
+        _error.value = null; _loadedOnce.value = false; _verifications.value = emptyList()
     }
 }
 
-class LookupModel(private val graph: AppGraph, private val scope: CoroutineScope, private val directory: Directory, private val monitors: MonitorModel, private val messages: Messages) {
+class LookupModel(private val graph: AppGraph, private val scope: CoroutineScope, private val directory: Directory, private val monitors: MonitorModel, private val messages: Messages, private val browserCheck: BrowserCheck) {
     private val api get() = graph.api
 
     private val _query = MutableStateFlow("")
@@ -267,12 +302,24 @@ class LookupModel(private val graph: AppGraph, private val scope: CoroutineScope
                     async {
                         if (gtin != null && index > 0) firstAnswered.await()
                         try {
-                            val r = api.search(query = text.takeIf { gtin == null }, gtin = gtin, storeIds = ids, fresh = fresh,
+                            var r = api.search(query = text.takeIf { gtin == null }, gtin = gtin, storeIds = ids, fresh = fresh,
                                 onProgress = { p -> p.text?.let { _progress.value = it } })
+                            // A shop asked for a browser check: the person completes it, and the page they get comes back.
+                            val asked = r.coverage.filter { it.challenge != null }
+                            if (asked.isNotEmpty()) {
+                                _progress.value = "A shop wants you to confirm you are a person…"
+                                val pages = browserCheck.pages(asked.mapNotNull { it.challenge })
+                                if (pages.isNotEmpty()) {
+                                    _progress.value = "Reading what the shop showed you…"
+                                    val again = api.search(query = text.takeIf { gtin == null }, gtin = gtin, storeIds = asked.map { it.storeId }.distinct(),
+                                        fresh = fresh, pages = pages, onProgress = { p -> p.text?.let { _progress.value = it } })
+                                    r = r.copy(items = r.items + again.items, coverage = r.coverage.filter { it.challenge == null } + again.coverage)
+                                }
+                            }
                             synchronized(found) { found += r.items; _results.value = groupResults(found.toList()) }
                             r.coverage.filter { it.status !in setOf("complete", "not_found") }.forEach {
                                 val name = mine.firstOrNull { s -> s.storeId == it.storeId }?.name ?: "A store"
-                                problems += "$name: ${coverageWords(it.status)}"
+                                problems += "$name: ${coverageWords(it.status, it.detail)}"
                             }
                         } catch (e: CancellationException) {
                             throw e
@@ -292,6 +339,12 @@ class LookupModel(private val graph: AppGraph, private val scope: CoroutineScope
                 _progress.value = null
             }
         }
+    }
+
+    private fun coverageWords(status: String, detail: String? = null) = when {
+        status == "unknown_mapping" && detail?.contains("set not to be asked") == true -> "not asked by name, to keep its firewall quiet"
+        status == "challenge" -> "wants you to confirm you are a person: search again and complete the check"
+        else -> coverageWords(status)
     }
 
     private fun coverageWords(status: String) = when (status) {
@@ -340,7 +393,7 @@ class LookupModel(private val graph: AppGraph, private val scope: CoroutineScope
     fun clear() = clearQuery()
 }
 
-class CompareModel(private val graph: AppGraph, private val scope: CoroutineScope, private val messages: Messages) {
+class CompareModel(private val graph: AppGraph, private val scope: CoroutineScope, private val messages: Messages, private val browserCheck: BrowserCheck) {
     private val api get() = graph.api
 
     data class State(
@@ -389,7 +442,17 @@ class CompareModel(private val graph: AppGraph, private val scope: CoroutineScop
                 val known = api.knownPrices(gtin, here)
                 _state.value = State(gtin = gtin, product = known.product, rows = known.known, cheapest = known.cheapest,
                     saving = known.savingVsHere, checkingLive = true, progress = "Checking the stores now…")
-                val live = api.compareLive(gtin, here, onProgress = { p -> _state.update { it.copy(progress = p.text ?: it.progress) } })
+                var live = api.compareLive(gtin, here, onProgress = { p -> _state.update { it.copy(progress = p.text ?: it.progress) } })
+                // A shop asked for a browser check: the person completes it, and the page they get comes back.
+                val asked = live.rows.mapNotNull { it.challenge }
+                if (asked.isNotEmpty()) {
+                    _state.update { it.copy(progress = "A shop wants you to confirm you are a person…") }
+                    val pages = browserCheck.pages(asked)
+                    if (pages.isNotEmpty()) {
+                        _state.update { it.copy(progress = "Reading what the shop showed you…") }
+                        live = api.compareLive(gtin, here, pages = pages, onProgress = { p -> _state.update { it.copy(progress = p.text ?: it.progress) } })
+                    }
+                }
                 _state.update {
                     it.copy(product = live.product ?: it.product, rows = live.rows.ifEmpty { it.rows },
                         cheapest = live.cheapest ?: it.cheapest, saving = live.savingVsHere ?: it.saving,

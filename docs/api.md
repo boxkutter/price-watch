@@ -442,6 +442,27 @@ barcode; otherwise the row is `not_found` with the detail. Each `found` row has 
 ranking like any other row. With `"refresh": false` you get the known prices only, immediately, with `200`
 and no job. A store-internal code (a barcode starting with 2, used for loose items) is `422`.
 
+### When a retailer asks for a browser check
+
+A retailer's web firewall can answer the service with a browser check ("are you a person?"): ICA does
+this (its manifest sets `on_challenge: ask_person`, as ICA's IT team asked). The service never gets past
+it. It hands the page to the person's own browser, which is what the check is for, and reads the page
+they get back.
+
+- A search or comparison names the store in its answer as `status: "challenge"` (a `coverage` entry, or a
+  compare row), with `challenge`: `url` (the page to open), `ready` (any of these strings in the page's
+  HTML shows it is the real page, not the check) and `min_interval_seconds` (leave this long between
+  pages). Everything else in the answer is complete as usual.
+- The client opens `url` in a browser view, the person completes the check, and when the page contains
+  one of the `ready` strings the client sends its HTML back by asking again for the **same search or
+  comparison** with `"pages": {"<url>": "<html>"}` (at most 5 pages of at most 3 million characters, only
+  from the retailers' own hosts). The service then asks the retailer for nothing it was given.
+- A scheduled check of a monitor has nobody holding the phone: it waits (that monitor is not
+  retried), and a `verification.needed` event tells the person. `GET /v1/verifications` lists what
+  is waiting (`monitor_id`, `url`, `ready`, ...). The client opens each page the same way and sends it
+  with `POST /v1/monitors/{id}/page` (`{"url", "html"}`, `202` and a job to poll), which finishes the
+  check and lets the monitor's schedule resume.
+
 ### Link a barcode you scanned to a product
 
 A product that the store publishes no barcode for (loose or some packaged goods) can be given
@@ -550,6 +571,7 @@ monitor limit.
 | Event `type` | When | `payload` |
 |---|---|---|
 | `price.decreased`, `price.increased` | The price changed between checks | `listing_id`, `old`, `new`, `store_id`, `channel` |
+| `verification.needed` | A scheduled check hit a retailer's browser check and is waiting for the person (see "When a retailer asks for a browser check") | `retailer_id`, `store_id`, `monitor_name` |
 | `price.threshold_reached` | The price crossed down to your `maximum_price`, or a deal you can use (multi-buy, percentage, member price) brought the price per item down to it | `listing_id`, `price`, `threshold`; for a deal also `multibuy`, `member`, `terms`, `quantity`, `offer_id`, `valid_to` (`price` is then the price per item) |
 | `offer.detected` | A promotion on a watched product appeared | `offer_id`, `title`, `terms`, `eligibility`, `valid_to`, `store_id` |
 | `offer.changed` | A known promotion changed | as above |
@@ -665,6 +687,8 @@ Scope is what the token needs. All paths are under the base URL.
 | GET | `/v1/monitors/{monitor_id}/events` | `events:read` | One monitor's events |
 | DELETE | `/v1/monitors/{monitor_id}` | `monitors:write` | Remove (`permanent=true` to delete) |
 | POST | `/v1/monitors/{monitor_id}/check` | `monitors:write` | Check now (asynchronous) |
+| GET | `/v1/verifications` | `monitors:read` | Checks waiting for a person to complete a retailer's browser check |
+| POST | `/v1/monitors/{monitor_id}/page` | `monitors:write` | Give back the page opened in the person's own browser after the check (asynchronous) |
 | POST | `/v1/products/{product_id}/same-as` | `monitors:write` | Say two products are the same item; the listings are merged |
 | GET | `/v1/products/{product_id}/names` | `catalogue:read` | Every name a product goes by |
 | POST | `/v1/products/{product_id}/names` | `monitors:write` | Add an alternative name (shared) |

@@ -20,7 +20,7 @@ from app.glossary import fold
 from app.gtin import normalize_gtin
 from app.ingest import add_price, ensure_listing
 from app.models import Job, Listing, Product, Store, new_id, utcnow
-from app.namematch import can_search_by_name, search_by_name, wanted_or_identify
+from app.namematch import can_search_by_name, search_by_name, wanted_or_identify, why_not_by_name
 from app.naming import (
     Described,
     describe,
@@ -43,6 +43,16 @@ def money(value: Decimal) -> str:
     return format(value.quantize(Decimal("0.01")) if value.as_tuple().exponent > -2 else value, "f")
 
 
+def not_answered(store_id: str, snapshot) -> dict:
+    """The coverage entry for a store that did not answer. A browser check (`challenge`) carries the page
+    a person must open in their own browser, and how to tell it is the real page when they have."""
+    outcome = {"store_id": store_id, "status": snapshot.effective_status,
+               "source": snapshot.source, "detail": snapshot.detail}
+    if snapshot.challenge:
+        outcome["challenge"] = snapshot.challenge
+    return outcome
+
+
 @dataclass
 class Retrieved:
     """What was fetched from one store, before any of it is stored or shown."""
@@ -59,10 +69,12 @@ class SearchRun:
     connection and go one after another. Nothing here writes results: that happens afterwards."""
 
     def __init__(self, job_id: str, typed, query: str, extra_query: str, gtin: str, gtin14: str | None,
-                 channel: str, skips: dict, total: int, fresh: bool = False):
+                 channel: str, skips: dict, total: int, fresh: bool = False,
+                 pages: dict[str, str] | None = None):
         self.job_id, self.typed, self.query, self.extra_query = job_id, typed, query, extra_query
         self.gtin, self.gtin14, self.channel, self.skips = gtin, gtin14, channel, skips
         self.fresh = fresh
+        self.pages = pages or {}     # pages a person fetched in their own browser, after a browser check
         self.wanted = None      # what the barcode is, once known: stores that cannot look it up are asked by name
         self.deadline = time.monotonic() + settings.search_time_budget_seconds
         self.lock, self.active, self.finished, self.total = threading.Lock(), [], 0, total
@@ -115,14 +127,14 @@ class SearchRun:
     def retrieve_by_name(self, db: Session, store: Store, connector) -> Retrieved:
         """A store that cannot look up a barcode, asked for the item by name. Only a result shown to
         be the same product is kept (brand, size and pack agree); it is marked as found by name."""
-        looked = search_by_name(db, store, connector, self.wanted, self.channel, fresh=self.fresh)
+        looked = search_by_name(db, store, connector, self.wanted, self.channel, fresh=self.fresh,
+                                pages=self.pages)
         if looked.skipped:
             return Retrieved(store.id, outcome={"store_id": store.id, "status": looked.skipped["status"],
                                                 "detail": looked.skipped.get("detail")})
         snapshot = looked.snapshot
         if snapshot.effective_status not in ("success", "not_found"):
-            return Retrieved(store.id, outcome={"store_id": store.id, "status": snapshot.effective_status,
-                                                "source": snapshot.source, "detail": snapshot.detail})
+            return Retrieved(store.id, outcome=not_answered(store.id, snapshot))
         item = looked.item
         kept = replace(snapshot, status="success" if item else "not_found", targeted=True,
                        prices=[item] if item else [],
@@ -152,20 +164,17 @@ class SearchRun:
                 if self.wanted is None or not can_search_by_name(store.retailer_id):
                     return Retrieved(store_id, outcome={
                         "store_id": store_id, "status": "unknown_mapping",
-                        "detail": ("This store cannot search by barcode, and what this barcode is is not "
-                                   "known yet, so it cannot be searched by name" if can_search_by_name(
-                                       store.retailer_id) else
-                                   "This store can be searched neither by barcode nor by name")})
+                        "detail": why_not_by_name(store.retailer_id, self.wanted is not None)})
                 return self.retrieve_by_name(db, store, connector)
             if by_barcode is not None:
                 request = ScanRequest(query=request.query, skus=by_barcode.skus, gtins=by_barcode.gtins)
-        snapshot, skipped = fetch(db, store, connector, self.channel, request, fresh=self.fresh)
+        snapshot, skipped = fetch(db, store, connector, self.channel, request, fresh=self.fresh,
+                                  pages=self.pages)
         if skipped:
             return Retrieved(store_id, outcome={"store_id": store_id, "status": skipped["status"],
                                                 "detail": skipped.get("detail")})
         if snapshot.effective_status not in ("success", "not_found"):
-            return Retrieved(store_id, outcome={"store_id": store_id, "status": snapshot.effective_status,
-                                                "source": snapshot.source, "detail": snapshot.detail})
+            return Retrieved(store_id, outcome=not_answered(store_id, snapshot))
         batches, translated = [(snapshot, None)], False
         first_page = skip == 0
         if text_search and first_page and self.extra_query and not self.late():
@@ -174,7 +183,7 @@ class SearchRun:
             if good < settings.search_translate_below:
                 more, skipped_more = fetch(db, store, connector, self.channel,
                                            ScanRequest(query=self.extra_query, take=settings.search_page_size),
-                                           fresh=self.fresh)
+                                           fresh=self.fresh, pages=self.pages)
                 if not skipped_more and more.effective_status == "success":
                     batches.append((more, None))
                     translated = True
@@ -185,7 +194,8 @@ class SearchRun:
             skus = names.matching_skus(db, store, self.typed, returned)
             if skus:
                 by_name, skipped_names = fetch(db, store, connector, self.channel,
-                                               ScanRequest(skus=tuple(skus)), fresh=self.fresh)
+                                               ScanRequest(skus=tuple(skus)), fresh=self.fresh,
+                                               pages=self.pages)
                 if not skipped_names and by_name.effective_status == "success":
                     batches.append((by_name, "alternative name"))
         return Retrieved(store_id, snapshot=snapshot, batches=batches, translated=translated)
@@ -225,7 +235,7 @@ def process_search(db: Session, job: Job) -> dict:
 
     # ---- 1. ask the stores: one thread per retailer, so the websites are asked at the same time
     run = SearchRun(job.id, typed, query, extra_query, gtin, gtin14, channel, skips, len(store_ids),
-                    fresh=bool(payload.get("fresh")))
+                    fresh=bool(payload.get("fresh")), pages=payload.get("pages"))
     groups: dict[str, list[str]] = {}
     for store_id in store_ids:
         store = db.get(Store, store_id)

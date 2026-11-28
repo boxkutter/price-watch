@@ -18,7 +18,7 @@ from app.connectors.registry import connector_for
 from app.deals import best_dict, best_for, recorded_offers
 from app.ingest import add_price, ensure_listing
 from app.models import Job, Listing, PriceObservation, Store, aware, new_id, utcnow
-from app.namematch import can_search_by_name, search_by_name, wanted_or_identify
+from app.namematch import can_search_by_name, search_by_name, wanted_or_identify, why_not_by_name
 from app.retrieval import fetch
 
 
@@ -119,6 +119,7 @@ def process_compare(db: Session, job: Job) -> dict:
     gtin14, given = payload["gtin14"], payload.get("given")
     stores = [s for s in (db.get(Store, sid) for sid in payload["store_ids"]) if s]
     run_id, now = new_id(), utcnow()
+    pages = payload.get("pages")          # pages a person fetched in their own browser after a browser check
     requests, complete = 0, True
     by_store: dict[str, dict] = {}
     asked = {s.id: request_for_barcode(db, s.retailer_id, gtin14, given) for s in stores}
@@ -134,17 +135,15 @@ def process_compare(db: Session, job: Job) -> dict:
         if asked[store.id] is None:
             wanted = wanted_or_identify(db, gtin14, learned)
             if wanted is None or not can_search_by_name(store.retailer_id):
-                by_store[store.id] = _row(store, "unknown_mapping", detail=(
-                    "This store cannot search by barcode, and what this barcode is is not known yet "
-                    "so it cannot be searched by name" if can_search_by_name(store.retailer_id) else
-                    "This store can be searched neither by barcode nor by name"))
+                by_store[store.id] = _row(store, "unknown_mapping",
+                                          detail=why_not_by_name(store.retailer_id, wanted is not None))
                 complete = False
                 continue
-            looked = search_by_name(db, store, connector, wanted)
+            looked = search_by_name(db, store, connector, wanted, pages=pages)
             snapshot, skipped, item = looked.snapshot, looked.skipped, looked.item
             requests += looked.requests
         else:
-            snapshot, skipped = fetch(db, store, connector, "online", asked[store.id])
+            snapshot, skipped = fetch(db, store, connector, "online", asked[store.id], pages=pages)
             item = None
             requests += snapshot.requests if snapshot else 0
         if skipped:
@@ -160,7 +159,8 @@ def process_compare(db: Session, job: Job) -> dict:
             by_store[store.id] = _row(store, "not_found", detail="This store does not list that barcode")
             continue
         if status != "success" or not (item or snapshot.prices):
-            by_store[store.id] = _row(store, status, detail=snapshot.detail)
+            by_store[store.id] = _row(store, status, detail=snapshot.detail,
+                                      **({"challenge": snapshot.challenge} if snapshot.challenge else {}))
             complete = False
             continue
         item = item or snapshot.prices[0]

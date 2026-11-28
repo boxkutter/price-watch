@@ -58,6 +58,8 @@ def no_real_reference_network(monkeypatch):
     monkeypatch.setattr(reference, "_transport", httpx.MockTransport(lambda r: httpx.Response(404)))
     monkeypatch.setattr(reference, "_client", None)
     monkeypatch.setattr(reference, "_cooldown_until", 0.0)
+    from app import namematch
+    namematch._asked.clear()
 
 
 @pytest.fixture

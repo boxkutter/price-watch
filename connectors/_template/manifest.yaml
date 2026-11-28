@@ -61,6 +61,13 @@ minimum_monitor_interval_minutes: 60    # how often one monitor may check
 max_requests_per_scan: 6
 max_requests_per_day: 400
 cache_seconds: 3600                      # identical lookups within this window share one fetch
+# A barcode this store cannot look up may be asked for by the item's name instead (one extra search).
+# Set false if the site is touchy; the cap below limits those searches per hour, for the whole service.
+barcode_name_search: true
+max_name_searches_per_hour: 12
+# What a browser check ("are you a person?") does: pause (stop until reviewed) or ask_person (hand the page
+# to the person's own browser in the app). Never passed by the service.
+on_challenge: pause
 # Set true only if the site's canonical page address differs from one you can build from an id
 # (a redirect to another allowed host is then followed, up to 2 hops, each counted as a request).
 follow_redirects: false

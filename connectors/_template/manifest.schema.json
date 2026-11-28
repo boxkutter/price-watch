@@ -317,6 +317,26 @@
       "title": "Cache Seconds",
       "type": "integer"
     },
+    "barcode_name_search": {
+      "default": true,
+      "title": "Barcode Name Search",
+      "type": "boolean"
+    },
+    "on_challenge": {
+      "default": "pause",
+      "enum": [
+        "pause",
+        "ask_person"
+      ],
+      "title": "On Challenge",
+      "type": "string"
+    },
+    "max_name_searches_per_hour": {
+      "default": 12,
+      "minimum": 1,
+      "title": "Max Name Searches Per Hour",
+      "type": "integer"
+    },
     "scheduled_window_utc": {
       "anyOf": [
         {

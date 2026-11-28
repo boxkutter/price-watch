@@ -32,6 +32,7 @@ from zoneinfo import ZoneInfo
 
 from app.connectors.base import (
     AccessBlocked,
+    ChallengeRequired,
     ExtractionError,
     HttpStatusError,
     OfferData,
@@ -39,7 +40,7 @@ from app.connectors.base import (
     ScanRequest,
     StoreInfo,
 )
-from app.connectors.kit import Collected, HttpJsonConnector, json_ld, to_decimal
+from app.connectors.kit import Collected, HttpJsonConnector, json_ld, supplied_page, to_decimal
 from app.pricing import parse_size
 
 BASE = "https://handlaprivatkund.ica.se"
@@ -67,6 +68,8 @@ def embedded_state(html: str) -> object:
         return None
 
 
+# Any of these in a page's HTML shows it is the shop and not the browser check.
+READY = ("window.__INITIAL_STATE__", "application/ld+json")
 CHALLENGE = re.compile(r"AwsWafIntegration|awsWafCookieDomainList|gokuProps")
 
 
@@ -365,17 +368,29 @@ class IcaConnector(HttpJsonConnector):
     def _page(self, url: str, store: str | None = None) -> str:
         """A page's HTML. A firewall challenge is a refusal, and a page rendered for another store
         than `store` is never read (its prices are not that store's)."""
+        html = supplied_page(url)          # a page the person fetched in their own browser
+        if html is None:
+            try:
+                html = self.client.get_text(url)
+            except HttpStatusError as exc:
+                if exc.status == 202:  # the challenge page is served with 202
+                    self._challenged(url, exc)
+                raise
         try:
-            html = self.client.get_text(url)
-        except HttpStatusError as exc:
-            if exc.status == 202:  # the challenge page is served with 202
-                raise AccessBlocked("ICA asked for a browser verification (web firewall challenge)") from exc
-            raise
-        check_not_challenged(html)
+            check_not_challenged(html)
+        except AccessBlocked as exc:
+            self._challenged(url, exc)
         shown = state_store(html)
         if store and shown and shown != store:
             raise ExtractionError(f"ICA answered for store {shown}, not {store}")
         return html
+
+    def _challenged(self, url: str, cause: Exception):
+        """ICA's browser check. Never passed: either the connector pauses, or (as the manifest says
+        ICA's IT team asked) the page goes to the person's own browser to complete."""
+        if self.manifest.get("on_challenge") == "ask_person":
+            raise ChallengeRequired(url, READY, "ICA wants a person to complete a browser check") from cause
+        raise AccessBlocked("ICA asked for a browser verification (web firewall challenge)") from cause
 
     def collect(self, store: str, request: ScanRequest) -> Collected:
         collected = Collected()

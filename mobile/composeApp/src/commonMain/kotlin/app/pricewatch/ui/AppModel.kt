@@ -21,9 +21,10 @@ enum class MonitorView { Watching, Activity }
 class AppModel(val graph: AppGraph, val platform: PlatformServices, private val scope: CoroutineScope) {
     val messages = Messages()
     val directory = Directory(graph.api)
-    val monitors = MonitorModel(graph, scope, directory, messages)
-    val lookup = LookupModel(graph, scope, directory, monitors, messages)
-    val compare = CompareModel(graph, scope, messages)
+    val browserCheck = BrowserCheck(platform)
+    val monitors = MonitorModel(graph, scope, directory, messages, browserCheck)
+    val lookup = LookupModel(graph, scope, directory, monitors, messages, browserCheck)
+    val compare = CompareModel(graph, scope, messages, browserCheck)
     val settings = SettingsModel(graph, scope, directory, messages, platform)
     val barcodes = BarcodeModel(graph, scope, monitors, messages)
 

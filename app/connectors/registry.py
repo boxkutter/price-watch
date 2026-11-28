@@ -167,7 +167,10 @@ def retailer_dict(entry: Entry) -> dict:
             "allowed_hosts": manifest.allowed_hosts,
             "minimum_monitor_interval_minutes": manifest.minimum_monitor_interval_minutes,
             "max_requests_per_day": manifest.max_requests_per_day,
-            "cache_seconds": manifest.cache_seconds}
+            "cache_seconds": manifest.cache_seconds,
+            "barcode_name_search": manifest.barcode_name_search,
+            "on_challenge": manifest.on_challenge,
+            "max_name_searches_per_hour": manifest.max_name_searches_per_hour}
 
 
 def _load_all(dirs: list[tuple[Path, str]]) -> None:

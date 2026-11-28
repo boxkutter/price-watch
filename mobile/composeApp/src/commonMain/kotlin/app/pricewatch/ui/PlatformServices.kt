@@ -33,6 +33,17 @@ interface PlatformServices {
 
     fun openUrl(url: String)
 
+    /**
+     * Opens [url] in a browser view of the phone's own, for a shop's browser check: the person completes it when it shows
+     * one. Returns the page's HTML once it contains any of [ready] (it is the shop's page, not the check), or null when
+     * the person gives up. Needs [PageHost] to be on screen.
+     */
+    suspend fun loadPage(url: String, ready: List<String>): String?
+
+    /** Draws the browser view while [loadPage] is waiting. Part of the app's root. */
+    @Composable
+    fun PageHost()
+
     /** Downloads the update (checking its checksum) and hands it to the system installer. */
     fun installUpdate(update: AppUpdate, onState: (InstallState) -> Unit)
 

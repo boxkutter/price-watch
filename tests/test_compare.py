@@ -348,3 +348,33 @@ def test_the_reference_can_be_switched_off_and_a_slow_down_is_respected(off_know
     monkeypatch.setattr(reference, "_cooldown_until", 10**12)
     result = job_of(off_knows_it, compare(off_knows_it, gtin=off_knows_it.code))["result"]
     assert rows(result)["se.coop"]["status"] == "unknown_mapping" and off_knows_it.seen == []
+
+
+# ---- keeping a strict firewall quiet ----------------------------------------------------------------
+
+def test_a_chain_set_not_to_be_asked_by_name_is_never_contacted_for_it(by_name, monkeypatch):
+    monkeypatch.setitem(registry.retailer("se.coop"), "barcode_name_search", False)    # as ICA ships
+    result = job_of(by_name, compare(by_name))["result"]
+    coop = rows(result)["se.coop"]
+    assert coop["status"] == "unknown_mapping" and "set not to be asked" in coop["detail"]
+    assert by_name.coop.calls == [] and result["cheapest"]["store_name"] == "City Gross Borås"
+
+
+def test_name_searches_to_one_chain_are_capped_per_hour(by_name, monkeypatch):
+    import time
+
+    from app import namematch
+    monkeypatch.setitem(registry.retailer("se.coop"), "max_name_searches_per_hour", 2)
+    namematch._asked["se.coop"].extend([time.monotonic()] * 2)                         # its share is used
+    assert namematch.allowance("se.coop") == 0
+    coop = rows(job_of(by_name, compare(by_name))["result"])["se.coop"]
+    assert coop["status"] == "rate_limited" and "hourly share" in coop["detail"] and by_name.coop.calls == []
+    assert namematch.allowance("se.coop", now=time.monotonic() + 3601) == 2            # an hour later: free again
+
+
+def test_only_requests_actually_sent_use_up_the_share(by_name):
+    from app import namematch
+    job_of(by_name, compare(by_name))             # two searches are sent to Coop (the fake shop misses the first)
+    assert len(namematch._asked["se.coop"]) == 2 == len(by_name.coop.calls)
+    job_of(by_name, compare(by_name))             # now linked to the barcode: asked by product id, not by name
+    assert len(namematch._asked["se.coop"]) == 2 and "entities/by-id" in str(by_name.coop.calls[-1].url)

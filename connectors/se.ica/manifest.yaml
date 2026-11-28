@@ -20,8 +20,9 @@ access_note: >-
   state is read first. A product page and a reduced (non-multibuy) price have not been seen live
   yet. ICA's web firewall answered a few minutes later, after about eight requests in ten
   minutes (several in bursts, from separate processes), with a JavaScript challenge (HTTP 202)
-  and was still doing so ten minutes on; the connector treats that as a refusal and pauses, and
-  never tries to pass it. No key or login; targeted lookups only.
+  and was still doing so ten minutes on. The connector never tries to pass it: it hands the page to the
+  person's own browser in the app (`on_challenge: ask_person`), as ICA's IT team asked, and reads the
+  page they get back. No key or login; targeted lookups only.
   robots.txt (checked by the owner, 2026-11-27): handlaprivatkund.ica.se serves an empty one (no
   disallowed path, no crawl delay, no visit window); www.ica.se's only disallows the
   /templates/ajaxresponse.aspx path, which is not used. The 10 s spacing and the hourly minimum
@@ -73,3 +74,12 @@ minimum_monitor_interval_minutes: 60
 max_requests_per_scan: 6
 max_requests_per_day: 200
 cache_seconds: 3600
+# A barcode ICA cannot look up is asked for by the item's name: one search per chosen store, at most
+# max_name_searches_per_hour an hour for the whole service. (2026-11-28: before there was a cap, a burst
+# of these made ICA's firewall serve its browser check.)
+barcode_name_search: true
+max_name_searches_per_hour: 4
+# ICA's IT team (relayed by the owner, 2026-11-28): the browser check is there to make sure a person
+# is behind the search, which there is. The app is like a browser. When ICA serves the check, the
+# page is handed to the person's phone to complete, and the page they get back is passed to the server.
+on_challenge: ask_person

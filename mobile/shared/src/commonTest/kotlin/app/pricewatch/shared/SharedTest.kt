@@ -492,3 +492,67 @@ class UpdateTest {
         assertNull(down.updates.check(1))
     }
 }
+
+class BrowserCheckTest {
+    private val challenge = """{"url":"https://handlaprivatkund.ica.se/stores/1003395/search?q=mj%C3%B6lk","ready":["window.__INITIAL_STATE__"],"min_interval_seconds":10}"""
+
+    @Test fun aSearchSaysWhichPageThePersonMustOpenAndHowToTellItIsTheRealOne() = runTest {
+        val server = FakeServer()
+        server.on("POST /v1/search/jobs", """{"job_id":"j1","status":"queued"}""", 202)
+        server.on("GET /v1/jobs/j1", """{"id":"j1","state":"partial","result":{"status":"partial","complete":false,"items":[],
+            "coverage":[{"store_id":"s1","status":"challenge","detail":"ICA wants a person to complete a browser check","challenge":$challenge}]}}""")
+        val result = graphWith(server).api.search(query = "mjölk", storeIds = listOf("s1"))
+        val ask = result.coverage.single().challenge
+        assertNotNull(ask)
+        assertEquals("https://handlaprivatkund.ica.se/stores/1003395/search?q=mj%C3%B6lk", ask.url)
+        assertEquals(listOf("window.__INITIAL_STATE__"), ask.ready)
+        assertEquals(10, ask.minIntervalSeconds)
+    }
+
+    @Test fun thePageThePersonGotIsSentBackWithTheSearch() = runTest {
+        val server = FakeServer()
+        server.on("POST /v1/search/jobs", """{"job_id":"j1","status":"queued"}""", 202)
+        server.on("GET /v1/jobs/j1", """{"id":"j1","state":"succeeded","result":{"status":"success","items":[],"coverage":[]}}""")
+        graphWith(server).api.search(query = "mjölk", storeIds = listOf("s1"), pages = mapOf("https://handlaprivatkund.ica.se/p" to "<html>x</html>"))
+        assertTrue(server.sentBodies().first().contains(""""pages":{"https://handlaprivatkund.ica.se/p":"<html>x</html>"}"""))
+    }
+
+    @Test fun aComparisonRowCarriesTheCheckToo() = runTest {
+        val server = FakeServer()
+        server.on("POST /v1/compare/barcode", """{"job_id":"j1","status":"queued","gtin14":"07310130321085","known":[],"cheapest":null}""", 202)
+        server.on("GET /v1/jobs/j1", """{"id":"j1","state":"partial","result":{"status":"partial","complete":false,"rows":[
+            {"store_id":"s1","store_name":"ICA Maxi","status":"challenge","challenge":$challenge}]}}""")
+        val rows = graphWith(server).api.compareLive("7310130321085", null).rows
+        assertEquals("challenge", rows.single().status)
+        assertNotNull(rows.single().challenge)
+    }
+
+    @Test fun waitingChecksAreListedAndTheirPagesAreHandedBack() = runTest {
+        val server = FakeServer()
+        server.on("GET /v1/verifications", """{"items":[{"monitor_id":"m1","monitor_name":"Mellanmjölk","store_id":"s1","store_name":"ICA Maxi",
+            "retailer_id":"se.ica","url":"https://handlaprivatkund.ica.se/stores/1003395/products/100200","ready":["window.__INITIAL_STATE__"],"min_interval_seconds":10}]}""")
+        server.on("POST /v1/monitors/m1/page", """{"job_id":"j2","status":"queued"}""", 202)
+        server.on("GET /v1/jobs/j2", """{"id":"j2","state":"succeeded","result":{"status":"success"}}""")
+        val api = graphWith(server).api
+        val waiting = api.verifications().single()
+        assertEquals("m1", waiting.monitorId)
+        assertEquals(waiting.url, waiting.challenge.url)
+        api.givePage("m1", waiting.url, "<html>page</html>")
+        assertEquals("""{"url":"${waiting.url}","html":"<html>page</html>"}""", server.sentBodies().last())
+    }
+
+    @Test fun manyWaitingChecksAreOneNotification() = runTest {
+        val server = FakeServer()
+        fun e(id: String, monitor: String) =
+            """{"id":"$id","type":"verification.needed","monitor_id":"$monitor","payload":{"retailer_id":"se.ica"},"created_at":"2026-11-28T10:00:00Z"}"""
+        server.on("GET /v1/events", """{"items":[${e("e1", "m1")}],"next_cursor":null}""")
+        server.on("GET /v1/monitors", """{"items":[{"id":"m1","name":"Mellanmjölk","store_name":"ICA Maxi"},{"id":"m2","name":"Havregryn","store_name":"ICA Maxi"}]}""")
+        val graph = graphWith(server)
+        graph.notifier.poll()
+        server.on("GET /v1/events", """{"items":[${e("e2", "m1")},${e("e3", "m2")}],"next_cursor":null}""")
+        val notices = graph.notifier.poll()
+        assertEquals(listOf(NoticeKind.Verification), notices.map { it.kind })
+        assertEquals("A quick check is needed", notices.single().title)
+        assertTrue(notices.single().text.startsWith("ICA Maxi wants you to confirm you are a person"))
+    }
+}

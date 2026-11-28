@@ -13,7 +13,7 @@ from typing import Protocol
 # `Snapshot.complete` when a connector does not set a status explicitly.
 STATUSES = {"success", "partial", "not_found", "unavailable", "unsupported", "auth_required",
             "rate_limited", "access_blocked", "extraction_failed", "network_error", "timeout",
-            "invalid_data"}
+            "invalid_data", "challenge"}
 
 
 class ConnectorError(Exception):
@@ -27,6 +27,17 @@ class TransientError(ConnectorError):
 class AccessBlocked(ConnectorError):
     """The retailer refused the client (401/403/redirect to a challenge). Never retried or
     worked around; the connector is paused until the owner reviews it."""
+
+
+class ChallengeRequired(ConnectorError):
+    """The retailer's web firewall wants a person to prove they are one (a browser check). The service
+    never gets past it. The page is handed to the person's own browser (the app), and the page they
+    get back after completing the check is read instead. `ready` lists strings, any of which in the
+    page's HTML shows it is the real page and not the check."""
+
+    def __init__(self, url: str, ready: tuple[str, ...], detail: str):
+        super().__init__(detail)
+        self.url, self.ready = url, ready
 
 
 class AuthRequired(ConnectorError):
@@ -126,6 +137,7 @@ class Snapshot:
     requests: int = 0  # HTTP requests made, for the per-retailer budget
     retry_after: int | None = None  # seconds, when the retailer asked us to back off
     next_skip: int | None = None  # where the next page of a text query starts; None: no more, or cannot
+    challenge: dict | None = None  # status "challenge": the page a person must open, and how to tell it is the real one
 
     @property
     def effective_status(self) -> str:

@@ -151,10 +151,18 @@ def process_scan(db: Session, job: Job) -> dict:
     if request is None:
         return {"status": "cancelled"}
     snapshot, skipped = fetch(db, store, connector, monitor.channel, request,
-                              fresh=bool((job.payload or {}).get("fresh")))
+                              fresh=bool((job.payload or {}).get("fresh")),
+                              pages=(job.payload or {}).get("pages"))
     if skipped:
         return skipped
     status = snapshot.effective_status
+    if status == "challenge":
+        # A browser check: nobody is holding the phone, so the check waits and the person is told. Their
+        # app opens the page, they complete it, and the page they get back finishes this check.
+        emit(db, monitor, "verify:" + store.retailer_id, "verification.needed", job.id,
+             {"retailer_id": store.retailer_id, "store_id": store.id, "monitor_name": monitor.name})
+        return {"status": "challenge", "complete": False, "source": snapshot.source,
+                "detail": snapshot.detail, "challenge": snapshot.challenge, "requests": snapshot.requests}
     if status != "success":
         # Failed, refused or partial scans never create price, stock or offer transitions.
         return {"status": status, "complete": False, "source": snapshot.source,

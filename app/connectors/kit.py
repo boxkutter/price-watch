@@ -10,6 +10,7 @@ to the standard result statuses, request counting, and secret handling. See docs
 """
 import json
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -17,6 +18,7 @@ from app.connectors.base import (
     AccessBlocked,
     AuthRequired,
     BudgetExceeded,
+    ChallengeRequired,
     ConnectorError,
     OfferData,
     PriceData,
@@ -28,6 +30,15 @@ from app.connectors.base import (
 )
 from app.connectors.http import PoliteClient
 from app.gtin import normalize_gtin
+
+# Pages a person fetched in their own browser (after completing a retailer's browser check), by URL,
+# for the scan in progress: a connector reads these instead of requesting the page itself.
+_PAGES: ContextVar[dict[str, str] | None] = ContextVar("supplied_pages", default=None)
+
+
+def supplied_page(url: str) -> str | None:
+    pages = _PAGES.get()
+    return pages.get(url) if pages else None
 
 
 def to_decimal(value) -> Decimal | None:
@@ -131,7 +142,16 @@ class HttpJsonConnector:
         return self.discover(**inputs)
 
     def scan(self, external_store_id: str, channel: str,
-             request: ScanRequest | None = None) -> Snapshot:
+             request: ScanRequest | None = None, pages: dict[str, str] | None = None) -> Snapshot:
+        """Fetch and parse. `pages` are pages a person fetched in their own browser (url: html), used
+        instead of asking the retailer for those pages."""
+        token = _PAGES.set(pages)
+        try:
+            return self._scan(external_store_id, channel, request)
+        finally:
+            _PAGES.reset(token)
+
+    def _scan(self, external_store_id: str, channel: str, request: ScanRequest | None) -> Snapshot:
         source = self.source_for(external_store_id)
         if channel not in self.channels:
             return Snapshot([], [], False, source, status="unsupported",
@@ -153,6 +173,10 @@ class HttpJsonConnector:
             collected = self.collect(external_store_id, request)
         except AuthRequired as exc:
             return failed("auth_required", str(exc))
+        except ChallengeRequired as exc:
+            return failed("challenge", str(exc), challenge={
+                "url": exc.url, "ready": list(exc.ready),
+                "min_interval_seconds": self.manifest.get("minimum_request_interval_seconds", 10)})
         except AccessBlocked as exc:
             return failed("access_blocked", str(exc))
         except RateLimited as exc:

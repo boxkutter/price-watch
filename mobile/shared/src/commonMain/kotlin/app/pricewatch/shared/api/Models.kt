@@ -138,6 +138,33 @@ data class SearchItem(
     val effectivePrice: String? get() = best?.unitPrice ?: currentPrice
 }
 
+/**
+ * A shop's browser check ("are you a person?"). The service never gets past it: the person opens [url] in their own
+ * browser view, completes the check, and the page they get (the one containing any of [ready]) goes back to the service.
+ */
+@Serializable
+data class Challenge(
+    val url: String,
+    val ready: List<String> = emptyList(),
+    /** Leave this long between pages of the same shop. */
+    @SerialName("min_interval_seconds") val minIntervalSeconds: Int = 10,
+)
+
+/** A check of a watched product that is waiting for the person to complete a shop's browser check. */
+@Serializable
+data class Verification(
+    @SerialName("monitor_id") val monitorId: String,
+    @SerialName("monitor_name") val monitorName: String,
+    @SerialName("store_id") val storeId: String? = null,
+    @SerialName("store_name") val storeName: String? = null,
+    @SerialName("retailer_id") val retailerId: String? = null,
+    val url: String,
+    val ready: List<String> = emptyList(),
+    @SerialName("min_interval_seconds") val minIntervalSeconds: Int = 10,
+) {
+    val challenge: Challenge get() = Challenge(url, ready, minIntervalSeconds)
+}
+
 @Serializable
 data class Coverage(
     @SerialName("store_id") val storeId: String,
@@ -145,6 +172,8 @@ data class Coverage(
     val detail: String? = null,
     val truncated: Boolean = false,
     @SerialName("next_skip") val nextSkip: Int? = null,
+    /** Set when [status] is "challenge": the page the person must open to complete the shop's browser check. */
+    val challenge: Challenge? = null,
 )
 
 @Serializable
@@ -294,6 +323,8 @@ data class CompareRow(
     /** "barcode", or "name" for a store that cannot look up barcodes: then [matchedName] is what it calls the item. */
     @SerialName("matched_by") val matchedBy: String? = null,
     @SerialName("matched_name") val matchedName: String? = null,
+    /** Set when [status] is "challenge": the page the person must open to complete the shop's browser check. */
+    val challenge: Challenge? = null,
 )
 
 @Serializable

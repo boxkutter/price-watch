@@ -92,6 +92,7 @@ fun App(model: AppModel) {
             }
         }
         scan?.let { ScannerOverlay(model, it) }
+        model.platform.PageHost()
         conflict?.let { BarcodeConflictDialog(model.barcodes, it) }
         }
     }

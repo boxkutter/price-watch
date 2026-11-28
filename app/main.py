@@ -5,6 +5,7 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -308,11 +309,49 @@ class BarcodeLinkRequest(BaseModel):
     merge: bool = False
 
 
+MAX_PAGES, MAX_PAGE_CHARS = 5, 3_000_000
+
+
+def check_pages(pages: dict[str, str] | None) -> dict[str, str] | None:
+    """Pages a person fetched in their own browser after a retailer's browser check (url: html): a few,
+    of a sane size, and only from a retailer's own hosts."""
+    if not pages:
+        return None
+    allowed = {host for retailer in registry.retailers() for host in retailer.get("allowed_hosts", [])}
+    if len(pages) > MAX_PAGES:
+        raise ValueError(f"at most {MAX_PAGES} pages")
+    for url, html in pages.items():
+        parts = urlsplit(url)
+        if parts.scheme != "https" or parts.hostname not in allowed:
+            raise ValueError("a page must come from one of the retailers' own addresses")
+        if len(html) > MAX_PAGE_CHARS:
+            raise ValueError("a page is too large")
+    return pages
+
+
 class CompareRequest(BaseModel):
     gtin: str = Field(min_length=8, max_length=24)
     here_store_id: str | None = None
     store_ids: list[str] | None = Field(default=None, max_length=50)
     refresh: bool = True
+    # Pages the person fetched in their own browser after completing a retailer's browser check
+    pages: dict[str, str] | None = None
+
+    @field_validator("pages")
+    @classmethod
+    def pages_are_from_retailers(cls, value):
+        return check_pages(value)
+
+
+class PageSubmission(BaseModel):
+    """A page the person fetched in their own browser after completing a retailer's browser check."""
+    url: str = Field(min_length=10, max_length=2000)
+    html: str = Field(min_length=1, max_length=MAX_PAGE_CHARS)
+
+    @model_validator(mode="after")
+    def from_a_retailer(self):
+        check_pages({self.url: self.html})
+        return self
 
 
 class ProductLinkRequest(BaseModel):
@@ -348,6 +387,14 @@ class SearchRequest(BaseModel):
     skip: dict[str, int] | None = Field(default=None, max_length=5)
     # Ask the stores now instead of using an answer they gave in the last hour
     fresh: bool = False
+    # Pages the person fetched in their own browser after completing a retailer's browser check
+    # (url: html), for the stores whose answer was `challenge`; the search is then asked again
+    pages: dict[str, str] | None = None
+
+    @field_validator("pages")
+    @classmethod
+    def pages_are_from_retailers(cls, value):
+        return check_pages(value)
 
     @model_validator(mode="after")
     def narrowing(self):
@@ -2142,7 +2189,7 @@ def compare_barcode(body: CompareRequest, response: Response, db: Session = Depe
     if recent >= settings.max_searches_per_hour:
         raise HTTPException(429, "Lookup limit reached for this hour", headers={"Retry-After": "600"})
     payload = {"gtin14": gtin14, "given": body.gtin, "store_ids": ids,
-               "here_store_id": body.here_store_id}
+               "here_store_id": body.here_store_id, "pages": body.pages}
     job = Job(owner_id=p.user.id, kind="compare", payload=payload)
     db.add(job)
     db.flush()
@@ -2156,6 +2203,44 @@ def compare_barcode(body: CompareRequest, response: Response, db: Session = Depe
             raise
         job = db.get(Job, replay)
     return {"job_id": job.id, "status": job.state, "status_url": f"/v1/jobs/{job.id}", **shown}
+
+
+@app.get("/v1/verifications")
+def pending_verifications(db: Session = Depends(get_db), p: Principal = Depends(principal)):
+    """Checks that are waiting for a person to complete a retailer's browser check: one entry per
+    monitor, with the page to open in the person's own browser and how to tell it is the real page when
+    they have (`ready`: any of these strings in its HTML). `POST /v1/monitors/{id}/page` hands the page
+    back, which finishes the check."""
+    p.require("monitors:read")
+    items = []
+    for row in db.scalars(select(Monitor).where(Monitor.owner_id == p.user.id, Monitor.enabled.is_(True))
+                          .order_by(Monitor.name, Monitor.id)):
+        latest = db.scalar(select(Job).where(Job.monitor_id == row.id, Job.kind == "scan")
+                           .order_by(Job.created_at.desc()).limit(1))
+        if not latest or latest.state != "challenge" or not (latest.result or {}).get("challenge"):
+            continue
+        store = db.get(Store, row.store_id)
+        items.append({"monitor_id": row.id, "monitor_name": row.name, "store_id": row.store_id,
+                      "store_name": store.name if store else None,
+                      "retailer_id": store.retailer_id if store else None,
+                      **latest.result["challenge"]})
+    return {"items": items}
+
+
+@app.post("/v1/monitors/{monitor_id}/page", status_code=202)
+def give_page(monitor_id: str, body: PageSubmission, db: Session = Depends(get_db),
+              p: Principal = Depends(principal)):
+    """Hand back the page a person opened in their own browser, after completing the retailer's browser
+    check. The service reads it (it asks the retailer for nothing it was given) and the check finishes;
+    poll the job."""
+    p.require("monitors:write")
+    row = db.get(Monitor, monitor_id)
+    if not row or row.owner_id != p.user.id or not row.enabled:
+        raise HTTPException(404, "Monitor not found")
+    job = Job(monitor_id=row.id, kind="scan", payload={"fresh": True, "pages": {body.url: body.html}})
+    db.add(job)
+    db.commit()
+    return {"job_id": job.id, "status": job.state, "status_url": f"/v1/jobs/{job.id}"}
 
 
 @app.post("/v1/monitors/{monitor_id}/check", status_code=202)

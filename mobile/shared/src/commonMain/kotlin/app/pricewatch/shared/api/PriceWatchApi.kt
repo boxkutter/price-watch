@@ -290,6 +290,8 @@ class PriceWatchApi(
         gtin: String? = null,
         storeIds: List<String>,
         fresh: Boolean = false,
+        /** Pages the person got after completing a shop's browser check (url to html): the search is then asked again. */
+        pages: Map<String, String> = emptyMap(),
         onProgress: (JobProgress) -> Unit = {},
     ): SearchResult {
         val accepted: JobAccepted = post(
@@ -299,10 +301,25 @@ class PriceWatchApi(
                 put("store_ids", JsonArray(storeIds.map { JsonPrimitive(it) }))
                 put("channel", "online")
                 if (fresh) put("fresh", true)
+                if (pages.isNotEmpty()) put("pages", pagesJson(pages))
             },
             idempotent = true,
         )
         return finished(awaitJob(accepted.jobId, onProgress = onProgress))
+    }
+
+    private fun pagesJson(pages: Map<String, String>) = buildJsonObject { pages.forEach { (url, html) -> put(url, html) } }
+
+    /** Checks of watched products that wait for the person to complete a shop's browser check. */
+    suspend fun verifications(): List<Verification> = get<Items<Verification>>("/v1/verifications").items
+
+    /** Hands back the page the person got after completing the check; the check of that product then finishes. */
+    suspend fun givePage(monitorId: String, url: String, html: String) {
+        val accepted: JobAccepted = post("/v1/monitors/$monitorId/page", buildJsonObject {
+            put("url", url)
+            put("html", html)
+        })
+        awaitJob(accepted.jobId)
     }
 
     /** Turns a stopped job into its result, or an error saying why it did not succeed. */
@@ -424,6 +441,7 @@ class PriceWatchApi(
     suspend fun compareLive(
         gtin: String,
         hereStoreId: String?,
+        pages: Map<String, String> = emptyMap(),
         onProgress: (JobProgress) -> Unit = {},
     ): CompareResult {
         val answer: CompareAnswer = post(
@@ -431,6 +449,7 @@ class PriceWatchApi(
             buildJsonObject {
                 put("gtin", gtin)
                 if (hereStoreId != null) put("here_store_id", hereStoreId)
+                if (pages.isNotEmpty()) put("pages", pagesJson(pages))
             },
             idempotent = true,
         )

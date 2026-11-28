@@ -105,6 +105,8 @@ private fun MonitorList(model: AppModel) {
     val view by model.monitorView.collectAsState()
     val activity by monitors.activity.collectAsState()
     val activityLoading by monitors.activityLoading.collectAsState()
+    val verifications by monitors.verifications.collectAsState()
+    val verifying by monitors.verifying.collectAsState()
 
     LaunchedEffect(view) { if (view == MonitorView.Activity) monitors.refreshActivity() }
 
@@ -127,6 +129,21 @@ private fun MonitorList(model: AppModel) {
             if (view == MonitorView.Watching) {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     error?.let { item { ErrorCard(it, onRetry = monitors::refresh) } }
+                    if (verifications.isNotEmpty()) item {
+                        SoftCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("A quick check is needed", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "${verifications.map { it.storeName ?: "A shop" }.distinct().joinToString(", ")} wants you to confirm you are a person before it " +
+                                        "can check ${if (verifications.size == 1) "1 watched product" else "${verifications.size} watched products"}.",
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                androidx.compose.material3.Button(onClick = monitors::verify, enabled = !verifying) {
+                                    Text(if (verifying) "Checking…" else "Do the check")
+                                }
+                            }
+                        }
+                    }
                     if (items.isEmpty() && loadedOnce && error == null) item {
                         EmptyState(AppIcons.Eye, "Nothing watched yet", "Find a product in Lookup and tap Watch. You will get a notification when its price drops or reaches your target.",
                             actionLabel = "Find a product", onAction = { model.select(Tab.Lookup) })

@@ -37,6 +37,9 @@ def schedule_due() -> int:
             store = db.get(Store, monitor.store_id)
             if store and not registry.in_scheduled_window(store.retailer_id):
                 continue
+            if db.scalar(select(Job.state).where(Job.monitor_id == monitor.id, Job.kind == "scan")
+                         .order_by(Job.created_at.desc()).limit(1)) == "challenge":
+                continue        # waiting for its person to complete the retailer's browser check
             db.add(Job(monitor_id=monitor.id, kind="scan"))
             monitor.next_due_at = next_due(monitor.interval_minutes)
             queued += 1
@@ -84,6 +87,8 @@ def run_job() -> bool:
             job.result = result
             job.state = "succeeded" if result["status"] == "success" else result["status"]
             job.lease_until = None
+            if job.payload and "pages" in job.payload:       # pages a person supplied are not kept
+                job.payload = {k: v for k, v in job.payload.items() if k != "pages"}
     except Exception:
         log.exception("scan failed job=%s", job_id)
         with SessionLocal.begin() as db:

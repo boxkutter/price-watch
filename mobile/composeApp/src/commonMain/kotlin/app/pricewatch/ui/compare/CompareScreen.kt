@@ -229,7 +229,12 @@ private fun ageWords(seconds: Long) = when {
 private fun statusWords(row: CompareRow) = when (row.status) {
     "not_found" -> "Does not sell this"
     "unknown" -> "Not checked yet"
-    "unknown_mapping" -> if (row.detail?.contains("neither") == true) "Cannot be searched here" else "Cannot be searched: what this barcode is is not known yet"
+    "unknown_mapping" -> when {
+        row.detail?.contains("neither") == true -> "Cannot be searched here"
+        row.detail?.contains("set not to be asked") == true -> "Not asked by name, to keep its firewall quiet"
+        else -> "Cannot be searched: what this barcode is is not known yet"
+    }
+    "rate_limited" -> if (row.detail?.contains("hourly share") == true) "Name searches paused for this hour" else "Asked us to slow down"
     "paused", "disabled" -> "Switched off for now"
     else -> row.detail ?: row.status.replace('_', ' ')
 }

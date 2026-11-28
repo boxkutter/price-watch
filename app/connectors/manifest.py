@@ -118,6 +118,15 @@ class Manifest(BaseModel):
     max_requests_per_scan: int = Field(default=6, ge=1)
     max_requests_per_day: int = Field(default=500, ge=1)
     cache_seconds: int = Field(default=0, ge=0)
+    # A store that cannot look up a barcode is asked for the item by its name once another source says
+    # what the barcode is. Each such search is a request the store would not otherwise have had: set
+    # this false for a store whose firewall is strict, and cap the requests per hour for the rest.
+    barcode_name_search: bool = True
+    # What a retailer's browser check ("are you a person?") does to the connector: `pause` (the default)
+    # stops it until the owner reviews it; `ask_person` hands the page to the person's own browser in
+    # the app, who completes the check, and the page they get back is read. Neither ever passes the check.
+    on_challenge: Literal["pause", "ask_person"] = "pause"
+    max_name_searches_per_hour: int = Field(default=12, ge=1)
     # "HH:MM-HH:MM" in UTC (may cross midnight). When the retailer states when automated visits are
     # welcome (for example in robots.txt), the service starts *scheduled* monitor checks only
     # inside this window. Anything a person asks for (search, add by link, compare, "check now")

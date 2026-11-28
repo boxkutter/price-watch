@@ -99,6 +99,20 @@
             ],
             "title": "Here Store Id"
           },
+          "pages": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pages"
+          },
           "refresh": {
             "default": true,
             "title": "Refresh",
@@ -385,6 +399,29 @@
         "title": "NameRequest",
         "type": "object"
       },
+      "PageSubmission": {
+        "description": "A page the person fetched in their own browser after completing a retailer's browser check.",
+        "properties": {
+          "html": {
+            "maxLength": 3000000,
+            "minLength": 1,
+            "title": "Html",
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 2000,
+            "minLength": 10,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "html"
+        ],
+        "title": "PageSubmission",
+        "type": "object"
+      },
       "ProductLinkRequest": {
         "properties": {
           "interval_minutes": {
@@ -520,6 +557,20 @@
               }
             ],
             "title": "Pack Min"
+          },
+          "pages": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pages"
           },
           "query": {
             "anyOf": [
@@ -8179,6 +8230,138 @@
         ]
       }
     },
+    "/v1/monitors/{monitor_id}/page": {
+      "post": {
+        "description": "Hand back the page a person opened in their own browser, after completing the retailer's browser\ncheck. The service reads it (it asks the retailer for nothing it was given) and the check finishes;\npoll the job.",
+        "operationId": "give_page_v1_monitors__monitor_id__page_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "monitor_id",
+            "required": true,
+            "schema": {
+              "title": "Monitor Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-client-token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Client-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PageSubmission"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing, invalid, expired or revoked token."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The token lacks the scope this needs."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not found, or not yours."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The request is invalid (see `details`)."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too many requests or a quota was reached; see `Retry-After`."
+          }
+        },
+        "security": [
+          {
+            "ClientToken": [],
+            "UserToken": []
+          },
+          {
+            "UserToken": []
+          }
+        ],
+        "summary": "Give Page",
+        "tags": [
+          "Monitors"
+        ]
+      }
+    },
     "/v1/offers": {
       "get": {
         "operationId": "offers_v1_offers_get",
@@ -10974,6 +11157,109 @@
           }
         ],
         "summary": "Store Offer History",
+        "tags": [
+          "Catalogue"
+        ]
+      }
+    },
+    "/v1/verifications": {
+      "get": {
+        "description": "Checks that are waiting for a person to complete a retailer's browser check: one entry per\nmonitor, with the page to open in the person's own browser and how to tell it is the real page when\nthey have (`ready`: any of these strings in its HTML). `POST /v1/monitors/{id}/page` hands the page\nback, which finishes the check.",
+        "operationId": "pending_verifications_v1_verifications_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-client-token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Client-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing, invalid, expired or revoked token."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The token lacks the scope this needs."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The request is invalid (see `details`)."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too many requests or a quota was reached; see `Retry-After`."
+          }
+        },
+        "security": [
+          {
+            "ClientToken": [],
+            "UserToken": []
+          },
+          {
+            "UserToken": []
+          }
+        ],
+        "summary": "Pending Verifications",
         "tags": [
           "Catalogue"
         ]

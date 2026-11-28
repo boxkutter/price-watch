@@ -13,7 +13,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-enum class NoticeKind { PriceDrop, TargetReached, PriceIncrease, Offer, Restocked, Unavailable, NewProduct }
+enum class NoticeKind { PriceDrop, TargetReached, PriceIncrease, Offer, Restocked, Unavailable, NewProduct, Verification }
 
 /** One thing worth telling a person: shown in the activity list and, when it is new, as a notification. */
 data class Notice(
@@ -60,10 +60,13 @@ object EventDescriber {
             }
             "product.restocked" -> NoticeKind.Restocked to "Back in stock$where"
             "product.unavailable" -> NoticeKind.Unavailable to "No longer available$where"
+            "verification.needed" -> NoticeKind.Verification to
+                "${monitor?.storeName ?: "A shop"} wants you to confirm you are a person before it can check your watched prices. Tap to do it."
             "product.discovered" -> NoticeKind.NewProduct to "${p.str("name") ?: "A new product"} matches your watch$where"
             else -> return null
         }
-        return Notice(event.id, event.monitorId, kind, title, text, event.createdAt, viaOffer = p.str("terms") != null && event.type == "price.threshold_reached")
+        val shownTitle = if (kind == NoticeKind.Verification) "A quick check is needed" else title
+        return Notice(event.id, event.monitorId, kind, shownTitle, text, event.createdAt, viaOffer = p.str("terms") != null && event.type == "price.threshold_reached")
     }
 
     /** Whether the person asked to hear about this kind of event. */
@@ -72,6 +75,7 @@ object EventDescriber {
         NoticeKind.PriceIncrease -> prefs.priceIncreases
         NoticeKind.Offer, NoticeKind.NewProduct -> prefs.offers
         NoticeKind.Restocked, NoticeKind.Unavailable -> prefs.stock
+        NoticeKind.Verification -> true            // the checks wait until the person does it
     }
 
     /** When a check both lowers the price and reaches the target, say it once: the target is the news. */
@@ -79,9 +83,11 @@ object EventDescriber {
         val reached = notices.filter { it.kind == NoticeKind.TargetReached }.mapNotNull { it.monitorId }.toSet()
         // a multi-buy that reached the target says more than the plain "new offer" notice for the same product
         val reachedByOffer = notices.filter { it.kind == NoticeKind.TargetReached && it.viaOffer }.mapNotNull { it.monitorId }.toSet()
+        val oneVerification = notices.firstOrNull { it.kind == NoticeKind.Verification }       // one for all the waiting checks
         return notices.filterNot {
             (it.kind == NoticeKind.PriceDrop && it.monitorId in reached) ||
-                (it.kind == NoticeKind.Offer && it.monitorId in reachedByOffer)
+                (it.kind == NoticeKind.Offer && it.monitorId in reachedByOffer) ||
+                (it.kind == NoticeKind.Verification && it !== oneVerification)
         }
     }
 }

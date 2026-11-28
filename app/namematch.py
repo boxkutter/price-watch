@@ -7,6 +7,8 @@ brand, the package size and the pack count must all agree, and the other words m
 too. A candidate that carries a barcode of its own must carry this one. What cannot be settled that
 way is reported as not found by name, never as a different product's price.
 """
+import time
+from collections import defaultdict, deque
 from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
@@ -20,7 +22,7 @@ from app.models import ReferenceProduct, Store
 from app.names import product_names, similarity
 from app.naming import Size, describe, display_name, size_in_text, tokens
 from app.pricing import base_quantity
-from app.retrieval import fetch
+from app.retrieval import fetch, is_cached
 
 # How alike the other words of two names must be (brand and size already agree). Looser when the
 # brand is unknown, because then less has been checked.
@@ -40,9 +42,38 @@ class Wanted:
     queries: tuple[str, ...]                     # what a store is asked, most specific first
 
 
+# When this service last asked each retailer for an item by name (the worker is the only place it is
+# done, so a plain per-process record is enough); a restart forgets it, which only means a short grace.
+_asked: dict[str, deque[float]] = defaultdict(deque)
+
+
 def can_search_by_name(retailer_id: str) -> bool:
-    caps = (registry.retailer(retailer_id) or {}).get("capabilities", {})
-    return caps.get("product_search") == "supported"
+    """Whether a store may be asked for a barcode's item by name: it can be searched, and its
+    manifest has not ruled this out (a store with a strict firewall)."""
+    info = registry.retailer(retailer_id) or {}
+    return (info.get("capabilities", {}).get("product_search") == "supported"
+            and info.get("barcode_name_search", True))
+
+
+def why_not_by_name(retailer_id: str, known: bool) -> str:
+    """Why a store that cannot look up a barcode is not asked for it by name (`known`: it is known what the barcode is)."""
+    info = registry.retailer(retailer_id) or {}
+    if info.get("capabilities", {}).get("product_search") != "supported":
+        return "This store can be searched neither by barcode nor by name"
+    if not info.get("barcode_name_search", True):
+        return "Not asked by name: this chain is set not to be asked for items by name, to keep its firewall quiet"
+    return ("This store cannot search by barcode, and what this barcode is is not known yet, "
+            "so it cannot be searched by name")
+
+
+def allowance(retailer_id: str, now: float | None = None) -> int:
+    """How many more name searches this retailer may be sent this hour."""
+    now = time.monotonic() if now is None else now
+    recent = _asked[retailer_id]
+    while recent and now - recent[0] > 3600:
+        recent.popleft()
+    cap = (registry.retailer(retailer_id) or {}).get("max_name_searches_per_hour", 12)
+    return max(0, cap - len(recent))
 
 
 def wanted_for(db: Session, gtin14: str, learned: list[PriceData] | None = None) -> Wanted | None:
@@ -130,15 +161,24 @@ class ByName:
 
 
 def search_by_name(db: Session, store: Store, connector, wanted: Wanted, channel: str = "online",
-                   fresh: bool = False) -> ByName:
+                   fresh: bool = False, pages: dict[str, str] | None = None) -> ByName:
     """Ask the store for the item by name (at most MAX_QUERIES requests) and keep only a candidate
     that is shown to be the wanted product."""
     snapshot, requests = None, 0
     for query in wanted.queries:
-        snapshot, skipped = fetch(db, store, connector, channel, ScanRequest(query=query), fresh=fresh)
+        request = ScanRequest(query=query)
+        kept = not fresh and not pages and is_cached(store, connector, channel, request)    # a kept answer sends nothing
+        if not kept and allowance(store.retailer_id) <= 0:
+            return ByName(snapshot, None, None, {
+                "status": "rate_limited",
+                "detail": "Not searched by name: this chain has had its hourly share of name searches"},
+                requests)
+        snapshot, skipped = fetch(db, store, connector, channel, request, fresh=fresh, pages=pages)
         if skipped:
             return ByName(None, None, None, skipped, requests)
-        requests += snapshot.requests
+        if not kept and snapshot.requests:           # a page a person supplied sent nothing either
+            _asked[store.retailer_id].append(time.monotonic())
+            requests += snapshot.requests
         if snapshot.effective_status not in ("success", "not_found"):
             break
         found = pick(wanted, [p for p in snapshot.prices if p.channel == channel])
