@@ -350,6 +350,8 @@ private fun StoresPage(model: AppModel, onBack: () -> Unit) {
     val foundStores = remember(all, found) { all.filter { it.id in found } }
     var finding by remember { mutableStateOf(false) }
     val canFind = connectors.values.any { it.canFindStores }
+    val loadError by model.directory.error.collectAsState()
+    LaunchedEffect(Unit) { model.refreshDirectory() }          // always show what the server has now
 
     @Composable
     fun StoreRow(store: app.pricewatch.shared.api.Store) {
@@ -391,7 +393,20 @@ private fun StoresPage(model: AppModel, onBack: () -> Unit) {
             }
             items(foundStores, key = { "f-" + it.id }) { StoreRow(it) }
         }
-        if (all.isEmpty()) item { Text("No stores are available on the server yet.", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (all.isEmpty()) item {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (loadError != null) {
+                    ErrorCard("Could not load the stores: $loadError")
+                    Button(onClick = { model.refreshDirectory() }) { Text("Try again") }
+                } else {
+                    Text(
+                        if (canFind) "The server has no stores for you to choose yet. Use Find stores near me above."
+                        else "The server has no stores yet. An administrator registers them on the admin page.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
         grouped.forEach { (retailerId, stores) ->
             item(key = "h-$retailerId") {
                 Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -99,11 +99,17 @@ class AppModel(val graph: AppGraph, val platform: PlatformServices, private val 
     fun onForeground() {
         if (graph.sessions.current == null) return
         monitors.refresh()
+        if (!directory.loaded.value) refreshDirectory()          // the first load failed (the server was busy, say): try again
         val last = lastUpdateCheck
         if (last == null || Clock.System.now() - last > 1.hours) {
             lastUpdateCheck = Clock.System.now()
             settings.checkForUpdate()
         }
+    }
+
+    /** Loads the stores, chains and memberships again; the stores page calls this when it opens and on "Try again". */
+    fun refreshDirectory() {
+        scope.launch { runCatching { directory.refresh() } }
     }
 
     private suspend fun bootstrap() {

@@ -5,6 +5,7 @@ import app.pricewatch.shared.api.Connector
 import app.pricewatch.shared.api.MyStore
 import app.pricewatch.shared.api.PriceWatchApi
 import app.pricewatch.shared.api.Store
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,12 +38,24 @@ class Directory(private val api: PriceWatchApi) {
     private val _loaded = MutableStateFlow(false)
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
 
+    private val _error = MutableStateFlow<String?>(null)
+
+    /** Why the last [refresh] could not load everything, shown where the lists are empty; null when it worked. */
+    val error: StateFlow<String?> = _error.asStateFlow()
+
+    /** Loads each list on its own, so one failing call does not leave the others empty. Throws the first failure. */
     suspend fun refresh() {
-        _stores.value = api.stores()
-        _mine.value = api.myStores()
-        _members.value = api.memberships()
-        _connectors.value = runCatching { api.connectors() }.getOrDefault(emptyList()).associateBy { it.id }
-        _loaded.value = true
+        var failure: Exception? = null
+        suspend fun <T> load(block: suspend () -> T, set: (T) -> Unit) {
+            try { set(block()) } catch (e: CancellationException) { throw e } catch (e: Exception) { if (failure == null) failure = e }
+        }
+        load(api::stores) { _stores.value = it }
+        load(api::myStores) { _mine.value = it }
+        load(api::memberships) { _members.value = it }
+        load(api::connectors) { list -> _connectors.value = list.associateBy { it.id } }
+        _loaded.value = failure == null
+        _error.value = failure?.friendly()
+        failure?.let { throw it }
     }
 
     /** Asks a retailer for the stores near a place; they join [stores] and their ids are kept in [found]. */
@@ -78,6 +91,7 @@ class Directory(private val api: PriceWatchApi) {
         _mine.value = emptyList()
         _connectors.value = emptyMap()
         _loaded.value = false
+        _error.value = null
     }
 
     fun retailerName(retailerId: String?): String = retailerId?.let { _connectors.value[it]?.name } ?: retailerId.orEmpty()
