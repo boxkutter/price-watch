@@ -12,6 +12,11 @@ import kotlin.time.Clock
  * One page at a time, and the shop's minimum gap between pages is kept, as for any visitor.
  */
 class BrowserCheck(private val platform: PlatformServices) {
+    companion object {
+        /** How many times in one lookup a shop may send the person to another page (each search it is asked is one page). */
+        const val MAX_ROUNDS = 3
+    }
+
     private val turn = Mutex()
     private val lastLoad = mutableMapOf<String, Long>()
 

@@ -305,16 +305,19 @@ class LookupModel(private val graph: AppGraph, private val scope: CoroutineScope
                             var r = api.search(query = text.takeIf { gtin == null }, gtin = gtin, storeIds = ids, fresh = fresh,
                                 onProgress = { p -> p.text?.let { _progress.value = it } })
                             // A shop asked for a browser check: the person completes it, and the page they get comes back.
-                            val asked = r.coverage.filter { it.challenge != null }
-                            if (asked.isNotEmpty()) {
+                            // The shop may ask again for another page (a second search), so go on until nothing is asked.
+                            val gathered = linkedMapOf<String, String>()
+                            for (round in 1..BrowserCheck.MAX_ROUNDS) {
+                                val asked = r.coverage.filter { it.challenge != null }
+                                if (asked.isEmpty()) break
                                 _progress.value = "A shop wants you to confirm you are a person…"
                                 val pages = browserCheck.pages(asked.mapNotNull { it.challenge })
-                                if (pages.isNotEmpty()) {
-                                    _progress.value = "Reading what the shop showed you…"
-                                    val again = api.search(query = text.takeIf { gtin == null }, gtin = gtin, storeIds = asked.map { it.storeId }.distinct(),
-                                        fresh = fresh, pages = pages, onProgress = { p -> p.text?.let { _progress.value = it } })
-                                    r = r.copy(items = r.items + again.items, coverage = r.coverage.filter { it.challenge == null } + again.coverage)
-                                }
+                                if (pages.isEmpty()) break
+                                gathered += pages
+                                _progress.value = "Reading what the shop showed you…"
+                                val again = api.search(query = text.takeIf { gtin == null }, gtin = gtin, storeIds = asked.map { it.storeId }.distinct(),
+                                    fresh = fresh, pages = gathered, onProgress = { p -> p.text?.let { _progress.value = it } })
+                                r = r.copy(items = r.items + again.items, coverage = r.coverage.filter { it.challenge == null } + again.coverage)
                             }
                             synchronized(found) { found += r.items; _results.value = groupResults(found.toList()) }
                             r.coverage.filter { it.status !in setOf("complete", "not_found") }.forEach {
@@ -444,14 +447,17 @@ class CompareModel(private val graph: AppGraph, private val scope: CoroutineScop
                     saving = known.savingVsHere, checkingLive = true, progress = "Checking the stores now…")
                 var live = api.compareLive(gtin, here, onProgress = { p -> _state.update { it.copy(progress = p.text ?: it.progress) } })
                 // A shop asked for a browser check: the person completes it, and the page they get comes back.
-                val asked = live.rows.mapNotNull { it.challenge }
-                if (asked.isNotEmpty()) {
+                // The shop may ask again for another page (a second search), so go on until nothing is asked.
+                val gathered = linkedMapOf<String, String>()
+                for (round in 1..BrowserCheck.MAX_ROUNDS) {
+                    val asked = live.rows.mapNotNull { it.challenge }
+                    if (asked.isEmpty()) break
                     _state.update { it.copy(progress = "A shop wants you to confirm you are a person…") }
                     val pages = browserCheck.pages(asked)
-                    if (pages.isNotEmpty()) {
-                        _state.update { it.copy(progress = "Reading what the shop showed you…") }
-                        live = api.compareLive(gtin, here, pages = pages, onProgress = { p -> _state.update { it.copy(progress = p.text ?: it.progress) } })
-                    }
+                    if (pages.isEmpty()) break
+                    gathered += pages
+                    _state.update { it.copy(progress = "Reading what the shop showed you…") }
+                    live = api.compareLive(gtin, here, pages = gathered, onProgress = { p -> _state.update { it.copy(progress = p.text ?: it.progress) } })
                 }
                 _state.update {
                     it.copy(product = live.product ?: it.product, rows = live.rows.ifEmpty { it.rows },
