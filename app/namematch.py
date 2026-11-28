@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
+from app import reference
 from app.barcodes import product_for_gtin
 from app.connectors import registry
 from app.connectors.base import PriceData, ScanRequest, Snapshot
@@ -58,7 +59,9 @@ def wanted_for(db: Session, gtin14: str, learned: list[PriceData] | None = None)
     ref = db.get(ReferenceProduct, gtin14)
     if ref is not None and ref.status == "found" and ref.name:
         found = size_in_text(ref.quantity_text)
-        seen.append((ref.name, ref.brand, found[0] if found else None))
+        # the reference may list several brands ("Arla, Arla Foods"): the first is the one on the pack
+        first = (ref.brand or "").split(",")[0].strip() or None
+        seen.append((ref.name, first, found[0] if found else None))
     if not seen:
         return None
     first_name, first_brand = seen[0][0], next((b for _n, b, _s in seen if b), None)
@@ -77,6 +80,14 @@ def wanted_for(db: Session, gtin14: str, learned: list[PriceData] | None = None)
     queries = [" ".join(filter(None, [plain, first_brand])), " ".join(words[:2])]
     asked = tuple(q for q in dict.fromkeys(queries) if q)[:MAX_QUERIES]
     return Wanted(gtin14, first_name, brand_key, size, pack, cores, asked)
+
+
+def wanted_or_identify(db: Session, gtin14: str, learned: list[PriceData] | None = None) -> Wanted | None:
+    """`wanted_for`, and when nothing known says what the barcode is, ask the reference database once."""
+    wanted = wanted_for(db, gtin14, learned)
+    if wanted is None and reference.identify(db, gtin14):
+        wanted = wanted_for(db, gtin14, learned)
+    return wanted
 
 
 def _carries(words: set[str], brand_key: str) -> bool:

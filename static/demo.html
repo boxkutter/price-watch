@@ -17,7 +17,10 @@ section.panel{display:none}section.panel.on{display:block}
 .card{border:1px solid #ccd3db;border-radius:10px;padding:.8rem;margin:.6rem 0}
 .price{font-size:1.5rem;font-weight:650}.chg{font-weight:600;margin-left:.4rem}.down{color:#0b6b3a}.up{color:#a1281a}
 .badge{display:inline-block;padding:.1rem .5rem;border-radius:1rem;font-size:.8rem;background:#e6eaef}
-.badge.ok{background:#d4f0dc;color:#14532d}.badge.warn{background:#fdf1cf;color:#7a5200}
+.badge.ok{background:#d4f0dc;color:#14532d}.badge.warn{background:#fdf1cf;color:#7a5200}.badge.deal{background:#fde8d4;color:#7a3b00}
+.each{font-size:.75rem;color:#5c6874;margin-left:.25rem;font-weight:500}.dealline{margin:.25rem 0}
+#member-list{display:flex;flex-wrap:wrap;gap:.5rem}#member-list label{border:1px solid #ccd3db;border-radius:2rem;padding:.3rem .8rem;display:inline-flex;gap:.4rem;align-items:center}
+.alertedit{margin-top:.4rem}.alertedit .editrow{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin:.3rem 0}
 table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:.4rem;border-bottom:1px solid #dce1e7;vertical-align:top}
 tr.grouphead td{background:#eef6f0;border-bottom:1px solid #cfe3d5}div.pic{display:flex;flex-direction:column;align-items:center;gap:.25rem}.photo-ctl{display:flex;flex-direction:column;align-items:center;gap:.2rem}.photo-ctl .chip{font-size:.72rem;padding:.1rem .45rem;white-space:nowrap}
 #lightbox{position:fixed;inset:0;background:rgba(0,0,0,.78);display:flex;align-items:center;justify-content:center;z-index:50;cursor:zoom-out}#lightbox figure{margin:0;text-align:center}#lightbox img{max-width:92vw;max-height:80vh;background:#fff;border-radius:8px}#lightbox figcaption{color:#e8edf2;font-size:.85rem;margin-top:.5rem}
@@ -229,6 +232,13 @@ label.inline{display:flex;gap:.4rem;align-items:center}fieldset{border:1px solid
 <section class="panel" id="tab-stores">
  <h2>Your stores</h2>
  <p class="muted small">Tick the stores you shop in. Searches and price comparisons use these.</p>
+ <fieldset id="memberships"><legend>Memberships</legend>
+  <p class="muted small">Tick the chains whose loyalty scheme you belong to. Their member prices and offers then count for you: in the watchlist (and its alerts), in search results and in Compare, which rank by the best price you can actually get per item. Membership is per chain, not per store.</p>
+  <div id="member-list"></div></fieldset>
+ <fieldset id="find"><legend>Find stores near you</legend>
+  <p class="muted small">Some chains list their stores by postcode. Pick one, enter your postcode, and the stores near it appear under the chain below, ready to tick.</p>
+  <form id="find-form" class="row"><select id="find-retailer" aria-label="Chain"></select><span id="find-inputs" class="row"></span><button>Find stores</button></form>
+  <div id="find-result" class="small" role="status"></div></fieldset>
  <div id="stores"></div>
  <fieldset id="words"><legend>Word equivalents (shared)</legend>
   <p class="muted small">English and Swedish words treated as the same in searches and when comparing names, so "oat drink" also finds "havredryck". Everyone sees what you add.</p>
@@ -255,7 +265,7 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const adminToken=sessionStorage.getItem('retailToken');
 const TOKEN_KEY='priceWatchToken';let mode='person',refreshTimer=null;
-let retailerLogos={},userToken=null,clientToken=null,stores=[],mine=new Set(),monitors=[],names={},events=[],callLog=[],busy=false,retailerNames={},openGroups=new Set(),groupFilter={},storesHtml='';
+let members=new Set(),discoverable=[],membersHtml='',retailerLogos={},userToken=null,clientToken=null,stores=[],mine=new Set(),monitors=[],names={},events=[],callLog=[],busy=false,retailerNames={},openGroups=new Set(),groupFilter={},storesHtml='';
 const say=t=>{$('msg').textContent=t||''};
 
 // ---- the client's API helper: user token + client token on every call -----------------------
@@ -292,11 +302,12 @@ $('reset').onclick=async()=>{if(!adminToken||mode!=='example'){say('Only the exa
  try{const r=await admin('DELETE','/v1/admin/example-user/data');say(`Reset: ${r.monitors} monitor(s), ${r.stores} store(s) cleared`);if(userToken)await loadAll()}catch(e){say(e.message)}};
 
 // ---- loading -------------------------------------------------------------------------------
-async function loadAll(){
- const [s,m,my,ev,rt]=await Promise.all([call('GET','/v1/stores'),call('GET','/v1/monitors?include_removed=true'),call('GET','/v1/me/stores'),call('GET','/v1/events?limit=200'),call('GET','/v1/connectors').catch(()=>({items:[]}))]);
+async function loadAll(force){
+ const [s,m,my,ev,rt,mem]=await Promise.all([call('GET','/v1/stores'),call('GET','/v1/monitors?include_removed=true'),call('GET','/v1/me/stores'),call('GET','/v1/events?limit=200'),call('GET','/v1/connectors').catch(()=>({items:[]})),call('GET','/v1/me/memberships').catch(()=>({items:[]}))]);
+ members=new Set(mem.items.map(x=>x.retailer_id));discoverable=rt.items.filter(x=>(x.store_discovery_inputs||[]).length);
  retailerNames=Object.fromEntries(rt.items.map(x=>[x.id,x.name]));retailerLogos=Object.fromEntries(rt.items.map(x=>[x.id,x.logo_url]));stores=s.items;mine=new Set(my.items.map(x=>x.store_id));events=ev.items;
  monitors=m.items.filter(x=>!x.removed_at);names={};m.items.forEach(x=>names[x.id]=x.name);
- renderStores();renderWatch();renderActivity();
+ renderStores();renderWatch(force);renderActivity();
 }
 async function quickRefresh(){if(busy||document.hidden||!$('auto').checked)return;try{busy=true;await loadAll()}catch(e){}finally{busy=false}}
 
@@ -322,6 +333,11 @@ const kr=v=>v.toFixed(2)+' kr';
 const dateShort=t=>new Date(t).toLocaleDateString('sv-SE',{day:'numeric',month:'short'});
 const dateLong=t=>new Date(t).toLocaleString('sv-SE',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
 const storeById=id=>stores.find(s=>s.id===id)||{};
+// The cheapest way this person can buy one item: a multi-buy ("2 för 35 kr" is 17.50 each), a percentage
+// off, or a member price, as the service worked it out (`best`, or a monitor's `offer`). Else the shelf price.
+const money=v=>Number(v).toFixed(2);
+const dealWords=b=>[b.terms,b.quantity>1?'buy '+b.quantity:null,b.member?'members':null].filter(Boolean).join(' · ');
+const dealBadge=b=>b?`<span class="badge deal" title="${esc(b.member?'A price for members of this chain':b.quantity>1?'You get this price per item when you buy '+b.quantity:'The best price for you')}">${esc(dealWords(b))}${b.valid_to?' · until '+esc(dateShort(parseT(b.valid_to))):''}</span>`:'';
 
 async function openHistory(productId){
  hist.productId=productId;hist.hidden=new Set();hist.at=null;
@@ -493,12 +509,12 @@ const loadZXing=()=>zxingReady||(zxingReady=new Promise((resolve,reject)=>{
  const s=document.createElement('script');s.src='/vendor/zxing.min.js';
  s.onload=()=>resolve(window.ZXing);s.onerror=()=>{zxingReady=null;reject(Error('Could not load the barcode reader'))};document.head.append(s);
 }));
-const BARCODE_FORMATS=['ean_13','ean_8','upc_a','upc_e'];
+const BARCODE_FORMATS=['ean_13','ean_8','upc_a'];   // not UPC-E: stray bars are most often mistaken for it
 // a read counts only with a valid check digit: a misread is then almost never accepted
 const goodBarcode=text=>{const d=String(text||'').replace(/\D/g,'');return /^\d{8,14}$/.test(d)&&!barcodeProblem(d)?d:null};
 async function zxingDecoder(){
  const Z=await loadZXing(),hints=new Map();
- hints.set(Z.DecodeHintType.POSSIBLE_FORMATS,[Z.BarcodeFormat.EAN_13,Z.BarcodeFormat.EAN_8,Z.BarcodeFormat.UPC_A,Z.BarcodeFormat.UPC_E]);
+ hints.set(Z.DecodeHintType.POSSIBLE_FORMATS,[Z.BarcodeFormat.EAN_13,Z.BarcodeFormat.EAN_8,Z.BarcodeFormat.UPC_A]);
  hints.set(Z.DecodeHintType.TRY_HARDER,true);
  const reader=new Z.MultiFormatReader();reader.setHints(hints);
  return canvas=>{
@@ -522,19 +538,28 @@ async function startScan(form){
  catch(err){closeScanner();return photoScan(err&&err.name==='NotAllowedError'?'Camera permission was refused. You can take a photo of the barcode instead.':'The camera could not be started. You can take a photo of the barcode instead.')}
  const video=$('scan-video');video.srcObject=scan.stream;await video.play().catch(()=>{});
  scanMsg('Point the camera at the barcode');
+ // only what is inside the frame is read, so a label beside the barcode is ignored
+ const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
+ const frameToCanvas=()=>{const vw=video.videoWidth,vh=video.videoHeight;if(!vw||!vh)return false;
+  const v=video.getBoundingClientRect(),f=document.querySelector('#scanner .scanframe').getBoundingClientRect();
+  const k=Math.max(v.width/vw,v.height/vh);            // the video fills the screen, centred and cropped
+  const w=Math.min(vw,f.width*1.1/k),h=Math.min(vh,f.height*1.3/k);
+  const cx=((f.left+f.width/2-v.left)+(vw*k-v.width)/2)/k,cy=((f.top+f.height/2-v.top)+(vh*k-v.height)/2)/k;
+  const x=Math.max(0,Math.min(vw-w,cx-w/2)),y=Math.max(0,Math.min(vh-h,cy-h/2)),scale=Math.min(1,960/w);
+  canvas.width=Math.round(w*scale);canvas.height=Math.round(h*scale);ctx.drawImage(video,x,y,w,h,0,0,canvas.width,canvas.height);return true};
  let detect=null;
- if('BarcodeDetector' in window){try{const det=new BarcodeDetector({formats:BARCODE_FORMATS});detect=async()=>{const r=await det.detect(video);return r.length?r[0].rawValue:null}}catch(e){detect=null}}
+ if('BarcodeDetector' in window){try{const det=new BarcodeDetector({formats:BARCODE_FORMATS});detect=async()=>{if(!frameToCanvas())return null;const r=await det.detect(canvas);return r.length?r[0].rawValue:null}}catch(e){detect=null}}
  if(!detect){
-  try{
-   const decode=await zxingDecoder(),canvas=document.createElement('canvas');
-   detect=async()=>{const w=Math.min(960,video.videoWidth||960),h=Math.round(w*(video.videoHeight||540)/(video.videoWidth||960));
-    canvas.width=w;canvas.height=h;canvas.getContext('2d',{willReadFrequently:true}).drawImage(video,0,0,w,h);return decode(canvas)};
-  }catch(err){closeScanner();return photoScan(err.message+'. You can take a photo of the barcode instead.')}
+  try{const decode=await zxingDecoder();detect=async()=>frameToCanvas()?decode(canvas):null}
+  catch(err){closeScanner();return photoScan(err.message+'. You can take a photo of the barcode instead.')}
  }
  scan.stop=false;
+ // a code counts when the same digits are read in two frames running: one frame can misread
+ let last=null,seen=0,lastAt=0;
  while(!scan.stop&&!$('scanner').hidden){
   let text=null;try{text=await detect()}catch(e){}
-  const code=goodBarcode(text);if(code)return scanFound(code);
+  const code=goodBarcode(text);
+  if(code){const now=Date.now();if(code!==last||now-lastAt>1500)seen=0;last=code;lastAt=now;if(++seen>=2)return scanFound(code)}
   await new Promise(r=>setTimeout(r,140));
  }
 }
@@ -616,18 +641,24 @@ $('photo-input').onchange=async e=>{const file=e.target.files[0];if(!file||!phot
 
 // ---- watchlist ----------------------------------------------------------------------------
 function card(m){
- const l=m.latest,alert=m.conditions&&m.conditions.maximum_price,id=esc(m.id);
+ const l=m.latest,alert=m.conditions&&m.conditions.maximum_price,id=esc(m.id),deal=m.offer,eff=deal?Number(deal.unit_price):(l?Number(l.current_price):null);
  let delta='';if(l&&l.previous_price){const d=Number(l.current_price)-Number(l.previous_price);if(d)delta=`<span class="chg ${d<0?'down':'up'}">${d<0?'▼':'▲'} ${Math.abs(d).toFixed(2)}</span>`}
- const hit=alert&&l&&Number(l.current_price)<=Number(alert)?' <span class="badge ok">at or below your alert</span>':'';
+ const hit=alert&&eff!=null&&eff<=Number(alert)?` <span class="badge ok">${deal&&Number(l.current_price)>Number(alert)?'your alert is reached with the deal':'at or below your alert'}</span>`:'';
  const code=m.barcode?`Barcode ${esc(m.barcode.gtin14.replace(/^0+/,''))} ${m.barcode.source!=='retailer'?`<span class="muted">(${esc(m.barcode.source==='user'?'added by a user':m.barcode.source)})</span>`:''}${m.barcode.source!=='retailer'?` <button data-unlink="${id}">Unlink</button>`:''}`:'No barcode';
  const link=m.type==='exact_product'&&!(m.barcode&&m.barcode.source==='retailer')?` <input data-code="${id}" placeholder="scan barcode" size="13" inputmode="numeric"> <button data-link="${id}">Link</button>`:'';
  return `<div class="card" data-id="${id}"><div class="row" style="justify-content:space-between"><div class="row" style="flex-wrap:nowrap;gap:.7rem">${pictureCell(m.image,m.product_id,64)}<div><b>${esc(m.name)}</b><div class="muted small">${m.retailer_id?logoOf(m.retailer_id,16)+' ':''}${esc(m.store_name||'')}${alert?` &middot; alert at ≤ ${esc(alert)} kr`:''}</div></div></div>
-  <div style="text-align:right"><span class="price">${l?esc(Number(l.current_price).toFixed(2))+'<span class="cur" style="font-size:.8rem;font-weight:500;color:#8a95a1;margin-left:.3rem">'+esc(l.currency)+'</span>':'<span class="muted">no price yet</span>'}</span>${delta}${hit}
+  <div style="text-align:right"><span class="price">${l?esc(money(eff))+'<span class="cur" style="font-size:.8rem;font-weight:500;color:#8a95a1;margin-left:.3rem">'+esc(l.currency)+(deal?' each':'')+'</span>':'<span class="muted">no price yet</span>'}</span>${delta}${hit}
   ${l&&l.unit_price?`<div class="muted small">${esc(l.unit_price.amount)} per ${esc(l.unit_price.unit)}</div>`:''}</div></div>
+  ${deal?`<div class="dealline">${dealBadge(deal)} <span class="muted small">shelf price ${esc(money(l.current_price))}</span></div>`:''}
   <div class="muted small">Checked ${ago(m.last_success_at)} &middot; next check ${until(m.next_due_at)} &middot; ${code}${link}</div>
+  <details class="edit alertedit"><summary>${alert?'Change the alert price':'Set an alert price'}</summary>
+   <div class="editrow"><input data-alert-input="${id}" value="${esc(alert||'')}" placeholder="alert at ≤ kr" inputmode="decimal" size="8"> <button data-save-alert="${id}">Save</button>${alert?` <button data-clear-alert="${id}">Remove alert</button>`:''}</div>
+   <div class="muted small">The alert counts the best price for you: multi-buys, percentages off and your member prices, not just the shelf price.</div></details>
   <div class="row"><button data-check="${id}">Check now</button>${m.product_id?`<button data-open-history="${esc(m.product_id)}">Price history</button>`:''}<button data-remove="${id}">Remove</button></div></div>`;
 }
-function renderWatch(){
+function renderWatch(force){
+ // do not rebuild the list under someone who is typing or has a box open
+ const w=$('watchlist');if(!force&&(w.contains(document.activeElement)&&document.activeElement.matches('input')||w.querySelector('details[open]')))return;
  $('watchlist').innerHTML=monitors.length?monitors.map(card).join(''):'<p class="muted">Nothing watched yet. Paste a product page link above, or open <b>Lookup</b> to search.</p>';
 }
 $('watchlist').onclick=async e=>{
@@ -638,6 +669,11 @@ $('watchlist').onclick=async e=>{
   else if(d.remove){await call('DELETE','/v1/monitors/'+d.remove);say('Removed. Its activity is kept.');await loadAll()}
   else if(d.unlink){await call('DELETE','/v1/monitors/'+d.unlink+'/barcode');say('Barcode removed');await loadAll()}
   else if(d.link){await linkBarcode(d.link)}
+  else if(d.saveAlert||d.clearAlert){
+   const price=d.clearAlert?null:b.closest('.card').querySelector('[data-alert-input]').value.trim().replace(',','.');
+   if(d.saveAlert&&!(Number(price)>0)){say('Type the price to alert at, or use Remove alert');return}
+   await call('PATCH','/v1/monitors/'+(d.saveAlert||d.clearAlert),{maximum_price:price});
+   say(price?'Alert set at ≤ '+price+' kr':'Alert removed');await loadAll(true)}
  }catch(err){say(err.message)}};
 async function linkBarcode(id,typed){
  const input=document.querySelector(`[data-code="${CSS.escape(id)}"]`);const gtin=(typed!==undefined?typed:input.value).trim();if(!gtin){say('Enter the barcode first');return false}
@@ -647,7 +683,7 @@ async function linkBarcode(id,typed){
   const ex=err.status===409&&err.data&&err.data.details&&err.data.details[0]&&err.data.details[0].existing_product;if(!ex)throw err;
   if(!confirm(`That barcode already belongs to "${ex.name}" (${ex.retailers.join(', ')||'no store'}). Are they the same item? Merging treats your product as that one.`))return false;
   const r=await call('POST',path,{gtin,merge:true});say('Merged ('+r.merged_listings+' listing moved)')}
- await loadAll();return true;
+ await loadAll(true);return true;
 }
 
 // A retailer's logo, or a coloured badge with its initials until one is uploaded.
@@ -678,6 +714,13 @@ function renderStores(){
    <div class="list">${list.map(s=>`<label class="inline" data-name="${esc(s.name.toLowerCase())}"><input type="checkbox" data-store="${esc(s.id)}" ${mine.has(s.id)?'checked':''}> ${esc(s.name)}</label>`).join('')}</div></details>`}).join('')
   ||'<p class="muted">No stores yet. An administrator registers them on the admin page.</p>';
  if(html!==storesHtml){storesHtml=html;$('stores').innerHTML=html;$('stores').querySelectorAll('[data-filter]').forEach(applyFilter)}
+ const chains=Object.keys(groups).sort((a,b)=>retailerName(a).localeCompare(retailerName(b)));
+ const mHtml=chains.map(id=>`<label><input type="checkbox" data-member="${esc(id)}" ${members.has(id)?'checked':''}> ${logoOf(id,18)} ${esc(retailerName(id))}</label>`).join('')||'<span class="muted small">No chains yet.</span>';
+ if(mHtml!==membersHtml){membersHtml=mHtml;$('member-list').innerHTML=mHtml}
+ $('find').hidden=!discoverable.length;
+ const pick=$('find-retailer'),keepFind=pick.value;
+ const fHtml=discoverable.map(x=>`<option value="${esc(x.id)}">${esc(x.name||x.id)}</option>`).join('');
+ if(pick.dataset.html!==fHtml){pick.dataset.html=fHtml;pick.innerHTML=fHtml;if(keepFind)pick.value=keepFind;renderFindInputs()}
  renderScope();
  $('offline').hidden=!groups['test.demoshop'];
  document.querySelectorAll('.demo-only').forEach(x=>x.hidden=!groups['test.demoshop']);   // only offered while the demo shop is enabled
@@ -685,6 +728,23 @@ function renderStores(){
  const keep=$('link-store').value;$('link-store').innerHTML='<option value="">(store: pick from Your stores)</option>'+options;$('link-store').value=keep;
  const here=$('compare-here').value;$('compare-here').innerHTML='<option value="">I am in: (not specified)</option>'+stores.filter(s=>mine.has(s.id)&&real(s)).map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');$('compare-here').value=here;
 }
+function renderFindInputs(){
+ const r=discoverable.find(x=>x.id===$('find-retailer').value);
+ $('find-inputs').innerHTML=r?r.store_discovery_inputs.map(i=>`<input name="${esc(i.name)}" placeholder="${esc(i.label||i.name)}" ${i.pattern?`pattern="${esc(i.pattern)}"`:''} ${i.required?'required':''} size="10" inputmode="${i.name==='postcode'?'numeric':'text'}" aria-label="${esc(i.label||i.name)}">`).join(''):'';
+}
+$('find-retailer').onchange=renderFindInputs;
+$('find-form').onsubmit=async e=>{e.preventDefault();const id=$('find-retailer').value,out=$('find-result');if(!id)return;
+ const body={};$('find-inputs').querySelectorAll('input').forEach(i=>{if(i.value.trim())body[i.name]=i.value.trim()});
+ out.textContent='Looking for stores...';
+ try{const r=await call('POST','/v1/retailers/'+id+'/stores/discover',body),job=await waitJob(r.job_id);
+  if(job.state!=='succeeded'){out.textContent='Could not find stores: '+((job.result&&job.result.detail)||job.state);return}
+  const found=(job.result&&job.result.store_ids)||[];await loadAll();openGroups.add(id);renderStores();
+  out.textContent=found.length?`Found ${found.length} store${found.length>1?'s':''} near ${Object.values(body)[0]||'you'}. Tick the ones you shop in under ${retailerNames[id]||id} below.`:'No stores found there.';
+ }catch(err){out.textContent=err.message}};
+$('member-list').onchange=async e=>{const b=e.target;if(!b.dataset.member)return;const name=retailerNames[b.dataset.member]||b.dataset.member;
+ try{await call(b.checked?'PUT':'DELETE','/v1/me/memberships/'+b.dataset.member);b.checked?members.add(b.dataset.member):members.delete(b.dataset.member);
+  say(b.checked?`${name} member prices now count in your watchlist, alerts and comparisons. Search again to see them in results.`:`${name} member prices no longer count.`);await loadAll(true)}
+ catch(err){b.checked=!b.checked;say(err.message)}};
 function applyFilter(input){const q=input.value.trim().toLowerCase();
  input.closest('details').querySelectorAll('label[data-name]').forEach(l=>l.hidden=!!q&&!l.dataset.name.includes(q))}
 $('stores').addEventListener('toggle',e=>{const d=e.target;if(!d.dataset||!d.dataset.group)return;
@@ -798,7 +858,7 @@ async function runSearch(text,ids,narrow={},skips=null,fresh=false){
 }
 const shortCode=g=>g.replace(/^0+/,'');
 // 15.5 is shown as 15.50, with the currency small and grey so it never competes with the number
-const priceText=i=>`${esc(Number(i.current_price).toFixed(2))}<span class="cur">${esc(i.currency||'SEK')}</span>`;
+const priceText=i=>i.best?`${esc(money(i.best.unit_price))}<span class="cur">${esc(i.currency||'SEK')} each</span>`:`${esc(Number(i.current_price).toFixed(2))}<span class="cur">${esc(i.currency||'SEK')}</span>`;
 function barcodeLine(i){
  if(i.barcode)return `<div class="meta">Barcode ${esc(shortCode(i.barcode.gtin14))}${i.barcode.source!=='retailer'?` <span>(${esc(i.barcode.source==='user'?'added by a user':i.barcode.source)})</span>`:''}</div>`;
  return '<div class="meta">No barcode known</div>';
@@ -823,7 +883,7 @@ function editBox(i){
 }
 const openRows=new Set();   // results whose details are unfolded (a phone folds them away)
 const lastResults={},lastNotes={},lastProblems={};let resultSort='match',resultBrand='',resultSize='';
-const priceOf=i=>Number(i.current_price);
+const priceOf=i=>i.best?Number(i.best.unit_price):Number(i.current_price);   // what one costs this person
 const sname=id=>(stores.find(s=>s.id===id)||{}).name||'';
 function groupsOf(items){const g={};items.forEach(i=>{if(i.like_key)(g[i.like_key]=g[i.like_key]||[]).push(i)});return g}
 const spreadOf=(groups,i)=>i.like_key?new Set(groups[i.like_key].map(x=>x.store_id)).size:1;
@@ -854,7 +914,8 @@ function productTitle(i){
 }
 // the store's offers for this product ("2 för 35 kr") and, where it says, how many are in stock there
 function offersCell(i){
- return (i.offers||[]).map(o=>{
+ // the best deal for this person first, then the store's other offers
+ return dealBadge(i.best)+(i.offers||[]).filter(o=>!(i.best&&o.terms===i.best.terms)).map(o=>{
   const member=o.eligibility==='member',until=o.valid_to?` until ${esc(dateShort(parseT(o.valid_to)))}`:'';
   return `<span class="badge ${member?'warn':'ok'}" title="${esc(o.title||'')}${member?' (members only)':''}">${esc(o.terms)}<span class="pextra">${member?' · members':''}${until}</span></span>`}).join('');
 }
@@ -914,14 +975,14 @@ function showResults(job,target,note,problems){
   const isOpen=openRows.has(i.listing_id);
   const detail=[i.brand,i.size,i.pack].filter(Boolean).join(' · ');
   return head+`<tr${isOpen?' class="open"':''}><td class="c-pic">${pictureCell(i.image,i.product_id,64)}</td>
-   <td class="c-prod" title="${esc(i.name)}"><div class="ptitle">${productTitle(i)}${i.via?' <span class="badge" title="The store words it differently; found through another of its names.">found via another name</span>':''}</div>
+   <td class="c-prod" title="${esc(i.name)}"><div class="ptitle">${productTitle(i)}${i.via==='barcode name'?' <span class="badge" title="This store cannot look up barcodes, so the item was searched for by name. Its brand and size match.">matched by name</span>':i.via?' <span class="badge" title="The store words it differently; found through another of its names.">found via another name</span>':''}</div>
     <div class="meta storeline">${storeLogo(i.store_id,16)} <span>${esc(sname(i.store_id))}</span></div>
     <div class="mobmeta">${esc(detail)}</div>
     <div class="moreinfo">${refLine(i)}${alsoLine(i)}${barcodeLine(i)}${suggestBlock(i)}${offersDetail(i)}<div class="mobonly mobstock">${stockCell(i)}</div>${editBox(i)}
      <div class="mobtools"><button type="button" class="btn-sm" data-open-history="${esc(i.product_id)}">Price history</button>${photoControl(i.product_id,i.image)}</div></div>
     <div class="moreline"><span class="mobstoreline">${storeLogo(i.store_id,16)} <span>${esc(sname(i.store_id))}</span></span><button type="button" class="more-toggle" data-more="${esc(i.listing_id)}" aria-expanded="${isOpen}"><span class="chev">${isOpen?'▴':'▾'}</span> ${isOpen?'Less':'Details'}</button></div></td>
    <td class="c-brandcell">${esc(i.brand||'')}</td><td class="c-sizecell">${esc([i.size,i.pack].filter(Boolean).join(' · '))}</td>
-   <td class="num c-pricecell"><div class="pr">${priceText(i)}</div><div class="pills">${offersCell(i)}<span class="stockwrap">${stockCell(i)}</span></div></td>
+   <td class="num c-pricecell"><div class="pr">${priceText(i)}</div>${i.best?`<div class="muted small">shelf ${esc(money(i.current_price))}</div>`:''}<div class="pills">${offersCell(i)}<span class="stockwrap">${stockCell(i)}</span></div></td>
    <td class="act"><button class="watch" data-watch="${esc(i.listing_id)}" data-store-id="${esc(i.store_id)}" data-name="${esc(i.name)}"${watched.has(i.listing_id)?' disabled':''}>${watched.has(i.listing_id)?'Watching':'Watch'}</button><button type="button" class="linkbtn" data-open-history="${esc(i.product_id)}">Price history</button></td></tr>`}).join('');
  out.innerHTML=(lastNotes[id]?`<p class="muted small">${esc(lastNotes[id])}</p>`:'')+trouble+bar+`<table><colgroup><col class="c-pic"><col><col class="c-brand"><col class="c-size"><col class="c-price"><col class="c-act"></colgroup><tr><th></th><th>Product</th><th>Brand</th><th>Size</th><th class="num">Price</th><th></th></tr>`+rows+'</table>'+moreBar(id);
 }
@@ -1034,15 +1095,15 @@ const watchClick=async e=>{
 $('search-result').onclick=watchClick;
 
 // ---- comparing in a shop -------------------------------------------------------------------
-const stText={unknown:'not checked yet',not_found:'does not sell it',unknown_mapping:'cannot search by barcode here',paused:'paused',disabled:'disabled',rate_limited:'busy, try later',unsupported:'unavailable'};
+const stText={unknown:'not checked yet',not_found:'does not sell it',unknown_mapping:'cannot be searched here (its barcode or name is not known yet)',paused:'paused',disabled:'disabled',rate_limited:'busy, try later',unsupported:'unavailable'};
 function renderCompare(data,live,note){
  const rows=live?live.rows:data.known,sum=live||data;
  const head=data.product?`<p><b>${esc((rows.find(r=>r.status==='found')||{}).product_name||data.product.name)}</b> <span class="muted small">barcode ${esc(data.gtin14.replace(/^0+/,''))}</span></p>`:'';
  const saving=sum.saving_vs_here?`<p><b>${esc(sum.cheapest.store_name)}</b> is ${Math.abs(Number(sum.saving_vs_here.amount)).toFixed(2)} kr (${Math.abs(Number(sum.saving_vs_here.percent))}%) cheaper than where you are.</p>`:(sum.cheapest&&data.here_store_id?'<p>Where you are is already the cheapest we know.</p>':'');
  const body=rows.map(r=>{const here=r.store_id===data.here_store_id?' <span class="badge">here</span>':'';
-  if(r.status!=='found')return `<tr class="muted"><td>${logoOf(r.retailer_id,18)} ${esc(r.store_name)}${here}</td><td colspan="3">${esc(stText[r.status]||r.status)}</td></tr>`;
-  return `<tr${r.is_cheapest?' style="font-weight:600"':''}><td>${logoOf(r.retailer_id,18)} ${esc(r.store_name)}${here}</td><td>${esc(r.current_price)} ${esc(r.currency)}</td><td>${r.is_cheapest?'cheapest':'+'+Number(r.vs_cheapest.amount).toFixed(2)+' kr'}</td><td class="muted small">${r.source==='live'?'live':'known '+Math.round(r.age_seconds/60)+' min ago'}</td></tr>`}).join('');
- $('compare-result').innerHTML=head+saving+`<table><tr><th>Store</th><th>Price</th><th>vs cheapest</th><th>Source</th></tr>${body}</table>`+(note?`<p class="muted small">${esc(note)}</p>`:'');
+  if(r.status!=='found')return `<tr class="muted"><td>${logoOf(r.retailer_id,18)} ${esc(r.store_name)}${here}</td><td colspan="3">${esc(['not_found','unknown_mapping'].includes(r.status)&&r.detail?r.detail:(stText[r.status]||r.status))}</td></tr>`;
+  return `<tr${r.is_cheapest?' style="font-weight:600"':''}><td>${logoOf(r.retailer_id,18)} ${esc(r.store_name)}${here}</td><td><b>${esc(money(r.effective_price||r.current_price))}</b> ${esc(r.currency)}${r.best?'<span class="each">each</span>':''}${r.best?`<div class="dealline">${dealBadge(r.best)} <span class="muted small">shelf ${esc(r.current_price)}</span></div>`:''}${r.matched_by==='name'?`<div class="muted small">Matched by name: ${esc(r.matched_name||'')}${r.match_score<1?' (check it is the same item)':''}</div>`:''}</td><td>${r.is_cheapest?'cheapest':'+'+Number(r.vs_cheapest.amount).toFixed(2)+' kr'}</td><td class="muted small">${r.source==='live'?'live':'known '+Math.round(r.age_seconds/60)+' min ago'}</td></tr>`}).join('');
+ $('compare-result').innerHTML=head+saving+`<table><tr><th>Store</th><th>Price per item for you</th><th>vs cheapest</th><th>Source</th></tr>${body}</table>`+(note?`<p class="muted small">${esc(note)}</p>`:'');
 }
 $('compare-form').onsubmit=async e=>{e.preventDefault();
  try{const body={gtin:new FormData(e.target).get('gtin').trim()};if($('compare-here').value)body.here_store_id=$('compare-here').value;

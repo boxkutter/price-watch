@@ -18,7 +18,7 @@ from app.connectors.registry import connector_for
 from app.deals import best_dict, best_for, recorded_offers
 from app.ingest import add_price, ensure_listing
 from app.models import Job, Listing, PriceObservation, Store, aware, new_id, utcnow
-from app.namematch import can_search_by_name, search_by_name, wanted_for
+from app.namematch import can_search_by_name, search_by_name, wanted_or_identify
 from app.retrieval import fetch
 
 
@@ -132,7 +132,7 @@ def process_compare(db: Session, job: Job) -> dict:
             continue
         wanted = None
         if asked[store.id] is None:
-            wanted = wanted_for(db, gtin14, learned)
+            wanted = wanted_or_identify(db, gtin14, learned)
             if wanted is None or not can_search_by_name(store.retailer_id):
                 by_store[store.id] = _row(store, "unknown_mapping", detail=(
                     "This store cannot search by barcode, and what this barcode is is not known yet "

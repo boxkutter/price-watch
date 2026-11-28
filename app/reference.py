@@ -24,7 +24,7 @@ from app.connectors.base import (
 )
 from app.connectors.http import PoliteClient
 from app.images import BadImage, reduce_image
-from app.models import Job, Product, ProductImage, ReferenceProduct, utcnow
+from app.models import Job, Product, ProductImage, ReferenceProduct, aware, utcnow
 from app.naming import Described, brand_key, size_in_text, tokens
 
 log = logging.getLogger(__name__)
@@ -131,20 +131,9 @@ def process_reference(db: Session, job: Job) -> dict:
         log.warning("reference lookup unreadable gtin=%s: %s", gtin14, exc)
     except TransientError:
         raise                                   # the worker retries with a delay
-    now = utcnow()
-    row = db.get(ReferenceProduct, gtin14)
-    if row is None:
-        row = ReferenceProduct(gtin14=gtin14, status="not_found")
-        db.add(row)
-    row.fetched_at = now
+    remember(db, gtin14, found)
     if found is None:
-        row.status = "not_found"
-        row.next_check_at = now + timedelta(days=settings.reference_recheck_days_missing)
         return {"status": "success", "found": False}
-    row.status, row.source = "found", found.site
-    row.name, row.brand, row.quantity_text = found.name, found.brand, found.quantity
-    row.page_url, row.image_url, row.details = found.page_url, found.image_url, found.details
-    row.next_check_at = now + timedelta(days=settings.reference_recheck_days_found)
     if picture:
         for old in db.scalars(select(ProductImage).where(ProductImage.product_id == product.id,
                                                          ProductImage.source == "reference")):
@@ -154,6 +143,51 @@ def process_reference(db: Session, job: Job) -> dict:
                             data=data, width=width, height=height, source_url=found.image_url,
                             credit=CREDIT.format(site=found.site)))
     return {"status": "success", "found": True, "picture": bool(picture)}
+
+
+def remember(db: Session, gtin14: str, found: Found | None) -> ReferenceProduct:
+    """Keep what the reference said about a barcode (a miss is kept too, and not asked again for a while)."""
+    now = utcnow()
+    row = db.get(ReferenceProduct, gtin14)
+    if row is None:
+        row = ReferenceProduct(gtin14=gtin14, status="not_found")
+        db.add(row)
+    row.fetched_at = now
+    if found is None:
+        row.status = "not_found"
+        row.next_check_at = now + timedelta(days=settings.reference_recheck_days_missing)
+        return row
+    row.status, row.source = "found", found.site
+    row.name, row.brand, row.quantity_text = found.name, found.brand, found.quantity
+    row.page_url, row.image_url, row.details = found.page_url, found.image_url, found.details
+    row.next_check_at = now + timedelta(days=settings.reference_recheck_days_found)
+    return row
+
+
+def identify(db: Session, gtin14: str) -> bool:
+    """Ask the reference what a barcode is, right now, for a search that has nothing else to go on
+    (no store it was asked in knows the barcode). One polite request, kept for next time. False when
+    it does not know the barcode, is switched off, was asked recently, or asked us to slow down."""
+    global _cooldown_until
+    if not settings.reference_enabled:
+        return False
+    row = db.get(ReferenceProduct, gtin14)
+    if row is not None and (row.status == "found" or aware(row.next_check_at) > utcnow()):
+        return row.status == "found"
+    if time.monotonic() < _cooldown_until:
+        return False
+    try:
+        found = lookup(gtin14)
+    except RateLimited as exc:
+        _cooldown_until = time.monotonic() + (exc.retry_after or 600)
+        return False
+    except AccessBlocked:
+        _cooldown_until = time.monotonic() + 6 * 3600
+        return False
+    except ConnectorError as exc:
+        log.warning("reference lookup failed gtin=%s: %s", gtin14, exc)
+        return False
+    return remember(db, gtin14, found).status == "found"
 
 
 def schedule(db: Session, limit: int = 2) -> int:

@@ -281,3 +281,70 @@ def test_a_barcode_lookup_in_search_also_finds_it_by_name_in_the_other_stores(by
     assert coop["current_price"] == "17.50" and coop["via"] == "barcode name"
     assert coop["like_key"] == next(i for i in result["items"] if i["store_id"] == by_name.cg_store)["like_key"]
     assert all(c["status"] == "complete" for c in result["coverage"])
+
+
+# ---- a barcode no store knows is identified by the reference database -------------------------
+
+@pytest.fixture
+def off_knows_it(shops, monkeypatch):
+    """Open Food Facts knows a barcode no store lists, and no store can look barcodes up."""
+    import httpx
+
+    from app import reference
+    code = ean13("731013032108")                                      # a barcode of its own
+    site = {"code": code, "status": 1, "product": {
+        "code": code, "product_name_sv": "Havregryn", "brands": "AXA, AXA Foods", "quantity": "1,5 kg"}}
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(200, json=site) if request.url.path.endswith(code.lstrip("0") + ".json") \
+            else httpx.Response(404)
+    monkeypatch.setattr(reference, "_transport", httpx.MockTransport(handler))
+    monkeypatch.setattr(reference, "_client", None)
+    monkeypatch.setitem(registry.retailer("se.coop")["capabilities"], "barcode_search", "unsupported")
+    monkeypatch.setitem(registry.retailer("se.citygross")["capabilities"], "barcode_search", "unsupported")
+    mine(shops, shops.cg_store, shops.coop_store)
+    shops.code, shops.seen = code, seen
+    return shops
+
+
+def test_a_barcode_no_store_can_identify_is_identified_by_the_reference_and_searched_by_name(off_knows_it):
+    sh = off_knows_it
+    sh.coop.items[-1] = {**AXA_AT_COOP, "id": sh.code, "ean": sh.code}
+    result = job_of(sh, compare(sh, gtin=sh.code))["result"]
+    coop = rows(result)["se.coop"]
+    assert coop["status"] == "found" and coop["matched_by"] == "name" and coop["current_price"] == "17.50"
+    assert len(sh.seen) == 1                                          # one request to the reference
+    again = job_of(sh, compare(sh, gtin=sh.code))["result"]           # remembered: not asked again
+    assert rows(again)["se.coop"]["status"] == "found" and len(sh.seen) == 1
+
+
+def test_the_reference_is_asked_only_when_nothing_else_says_what_the_barcode_is(shops, monkeypatch):
+    import httpx
+
+    from app import reference
+    asked: list[str] = []
+    monkeypatch.setattr(reference, "_transport", httpx.MockTransport(
+        lambda r: asked.append(r.url.path) or httpx.Response(404)))
+    monkeypatch.setattr(reference, "_client", None)
+    monkeypatch.setitem(registry.retailer("se.coop")["capabilities"], "barcode_search", "unsupported")
+    mine(shops, shops.cg_store, shops.coop_store)
+    job_of(shops, compare(shops))                       # City Gross knows the barcode itself
+    assert asked == []
+    nothing = job_of(shops, compare(shops, gtin=ean13("400638133393")))["result"]
+    assert len(asked) == 3 and rows(nothing)       # one lookup: each of the three sister sites once
+    assert rows(nothing)["se.coop"]["status"] == "unknown_mapping"
+    job_of(shops, compare(shops, gtin=ean13("400638133393")))
+    assert len(asked) == 3                               # a miss is remembered too
+
+
+def test_the_reference_can_be_switched_off_and_a_slow_down_is_respected(off_knows_it, monkeypatch):
+    from app import reference
+    monkeypatch.setattr(settings, "reference_enabled", False)
+    result = job_of(off_knows_it, compare(off_knows_it, gtin=off_knows_it.code))["result"]
+    assert rows(result)["se.coop"]["status"] == "unknown_mapping" and off_knows_it.seen == []
+    monkeypatch.setattr(settings, "reference_enabled", True)
+    monkeypatch.setattr(reference, "_cooldown_until", 10**12)
+    result = job_of(off_knows_it, compare(off_knows_it, gtin=off_knows_it.code))["result"]
+    assert rows(result)["se.coop"]["status"] == "unknown_mapping" and off_knows_it.seen == []

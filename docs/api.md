@@ -432,8 +432,9 @@ search by barcode, and nothing says yet what the barcode is, or the store cannot
 either), or a store-state status such as `paused`.
 
 A store that cannot look up a barcode is **asked for the item by name**: stores that can are asked
-first, and what they return (or the catalogue, or the cached reference name) says what the barcode
-is. A name is only a guess, so a result is accepted only when its brand, package size and pack count
+first, and what they return (or the catalogue, or the reference database's name) says what the barcode
+is. When none of that knows the barcode, the service asks the reference database (Open Food Facts)
+once, keeps the answer, and does not ask again for a while. A name is only a guess, so a result is accepted only when its brand, package size and pack count
 agree with the product and the other words of the names mostly agree, or when it carries this very
 barcode; otherwise the row is `not_found` with the detail. Each `found` row has `matched_by`
 (`"barcode"`, or `"name"`), and for a name match `matched_name` (what the store calls it) and

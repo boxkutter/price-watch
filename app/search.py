@@ -20,7 +20,7 @@ from app.glossary import fold
 from app.gtin import normalize_gtin
 from app.ingest import add_price, ensure_listing
 from app.models import Job, Listing, Product, Store, new_id, utcnow
-from app.namematch import can_search_by_name, search_by_name, wanted_for
+from app.namematch import can_search_by_name, search_by_name, wanted_or_identify
 from app.naming import (
     Described,
     describe,
@@ -250,7 +250,7 @@ def process_search(db: Session, job: Job) -> dict:
         run_groups(direct)
         learned = [p for got in retrieved.values() if got.snapshot is not None
                    for p in got.snapshot.prices[:1]]
-        run.wanted = wanted_for(db, gtin14, learned) if by_name else None
+        run.wanted = wanted_or_identify(db, gtin14, learned) if by_name else None
         run_groups(by_name)
     else:
         run_groups(list(groups.values()))

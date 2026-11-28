@@ -48,6 +48,18 @@ from app import connector_admin
 connector_admin._dotenv = dict  # never read a developer's .env for connector settings
 
 
+@pytest.fixture(autouse=True)
+def no_real_reference_network(monkeypatch):
+    """The reference database (Open Food Facts) knows nothing in tests unless a test fakes it: nothing
+    here may reach the real one."""
+    import httpx
+
+    from app import reference
+    monkeypatch.setattr(reference, "_transport", httpx.MockTransport(lambda r: httpx.Response(404)))
+    monkeypatch.setattr(reference, "_client", None)
+    monkeypatch.setattr(reference, "_cooldown_until", 0.0)
+
+
 @pytest.fixture
 def fresh_db():
     from app.bootstrap import main as bootstrap
